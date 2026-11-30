@@ -28,6 +28,7 @@ import {
 	formatPartialDate,
 	labelKey,
 	languageName,
+	relationKindKey,
 	serviceName,
 	webLink,
 } from '@/tools/contact-fields';
@@ -35,6 +36,8 @@ import { enlaceDeCorreo, enlaceDeTelefono } from '@/tools/enlaces';
 import { interpolar } from '@/tools/interpolar';
 import { formatInteractionDate } from '@/tools/mail-history';
 import { NARROW_FULL_LINE, NARROW_ONLY, NARROW_ROW_WRAP, NARROW_WRAP } from '@/tools/narrow-layout';
+import { orgChartFor } from '@/tools/org-chart';
+import { type ResolvedRelation, relationsFor } from '@/tools/relations';
 import { reaskNoticeKey } from '@/tools/store-permission';
 import { syncBadge } from '@/tools/sync-badge';
 
@@ -42,6 +45,12 @@ const props = defineProps<{
 	contact: Contact | null;
 	/** Si esta es la tarjeta de la persona («este soy yo»). */
 	isOwn?: boolean;
+	/** Todos los contactos cargados, para resolver las relaciones a sus fichas. */
+	allContacts?: Contact[];
+	/** El grupo de posibles repetidos que incluye a esta ficha (≥2 para proponer unir). */
+	duplicateGroup?: Contact[];
+	/** Si esta ficha es una fusión local: sus tarjetas de origen (≥2), para separar. */
+	mergeMembers?: Contact[];
 }>();
 const emit = defineEmits<{
 	/** Volver a la lista, con la ventana angosta. */
@@ -56,12 +65,27 @@ const emit = defineEmits<{
 	qr: [contact: Contact];
 	/** Marcar o desmarcar esta tarjeta como la propia. */
 	toggleOwn: [contact: Contact];
+	/** Abrir la ficha de otro contacto (desde una relación resuelta). */
+	open: [contact: Contact];
+	/** Unir en una fusión local el grupo de posibles repetidos de esta ficha. */
+	merge: [group: Contact[]];
+	/** Deshacer la fusión local de esta ficha. */
+	unmerge: [contact: Contact];
 }>();
 
 const { t, locale } = useI18n();
 
 /** Si se puede editar o borrar el contacto que se está viendo. */
 const editable = computed(() => (props.contact ? canEdit(props.contact) : false));
+
+/** Si hay un grupo de posibles repetidos para proponer unir desde esta ficha. */
+const canMerge = computed(() => (props.duplicateGroup?.length ?? 0) >= 2);
+/** Si esta ficha es una fusión local que se puede separar. */
+const isMergedCard = computed(() => (props.mergeMembers?.length ?? 0) >= 2);
+/** Los nombres de las tarjetas unidas, para decir qué se juntó (y qué se descartó). */
+const mergeMemberNames = computed(() =>
+	(props.mergeMembers ?? []).map((m) => m.name || t('lista.sinNombre')).join(', ')
+);
 const removable = computed(() => (props.contact ? canDelete(props.contact) : false));
 
 /** La insignia «sin sincronizar» del contacto, o `null` si está al día. */
@@ -150,6 +174,58 @@ function labelText(label: string): string {
 function labelPrefix(label: string): string {
 	const text = labelText(label);
 	return text ? `${text} · ` : '';
+}
+
+/** El tipo de una relación, traducido si se conoce; si no, como vino. */
+function relationLabel(kind: string): string {
+	if (!kind) {
+		return '';
+	}
+	const key = relationKindKey(kind);
+	return key ? t(key) : kind;
+}
+
+/**
+ * La etiqueta delante del nombre. De frente, el tipo: «Jefe/a · Ana». Al revés,
+ * vista desde la otra punta: «Jefe/a de Ana» —esta persona es el jefe de Ana.
+ */
+function relationPrefix(relation: ResolvedRelation): string {
+	const label = relationLabel(relation.kind);
+	if (!label) {
+		return '';
+	}
+	return relation.direction === 'inverse'
+		? `${interpolar(t('contact.relationInverse'), label)} `
+		: `${label} · `;
+}
+
+/**
+ * Las relaciones a mostrar: las del contacto y las que otros declaran hacia él,
+ * con la otra ficha resuelta cuando se puede enlazar. Se dejan afuera las que no
+ * tienen nada que mostrar —una referencia por uid a una tarjeta que no está
+ * cargada.
+ */
+const relations = computed(() =>
+	props.contact
+		? relationsFor(props.contact, props.allContacts ?? []).filter((r) => r.name || r.contact)
+		: []
+);
+
+/**
+ * El organigrama de la organización de este contacto: el árbol
+ * `manager`/`assistant` en preorden, para dibujarlo como lista con sangría. Va
+ * vacío si el contacto no tiene vínculos de jefatura resolubles (ver
+ * `orgChartFor`).
+ */
+const orgChart = computed(() =>
+	props.contact ? orgChartFor(props.contact, props.allContacts ?? []) : []
+);
+
+/** Abrir la ficha de una relación resuelta (el `v-if` ya garantiza que no es null). */
+function openRelated(contact: Contact | null): void {
+	if (contact) {
+		emit('open', contact);
+	}
 }
 
 /** El cargo y la función juntos, sin repetir si dicen lo mismo. */
@@ -387,6 +463,44 @@ const kindLabel = computed(() => {
           </template>
         </AlertMessage>
 
+        <!-- Posible repetido: se propone unir, nunca se une solo. La fusión es
+             local y reversible (vasak-contacts#5). -->
+        <AlertMessage
+          v-if="canMerge"
+          tone="info"
+          variant="banner"
+          icon="auto"
+          :title="t('duplicados.unirTitulo')"
+          v-bind="{ 'data-testid': 'merge-banner' }">
+          {{ interpolar(t('duplicados.unirCuerpo'), duplicateGroup?.length ?? 2) }}
+          <template #actions>
+            <ActionButton
+              variant="primary"
+              size="sm"
+              :label="t('duplicados.unir')"
+              @click="emit('merge', duplicateGroup ?? [])" />
+          </template>
+        </AlertMessage>
+
+        <!-- Ficha unida: se puede separar siempre. Se listan las tarjetas de
+             origen, así se ve qué se juntó y qué valor único se descartó. -->
+        <AlertMessage
+          v-else-if="isMergedCard"
+          tone="info"
+          variant="banner"
+          icon="auto"
+          :title="t('duplicados.unidaTitulo')"
+          v-bind="{ 'data-testid': 'merged-banner' }">
+          {{ interpolar(t('duplicados.unidaCuerpo'), mergeMemberNames) }}
+          <template #actions>
+            <ActionButton
+              variant="secondary"
+              size="sm"
+              :label="t('duplicados.separar')"
+              @click="emit('unmerge', contact)" />
+          </template>
+        </AlertMessage>
+
         <p v-if="photoNote" class="text-tx-muted text-xs" data-testid="photo-note">{{ photoNote }}</p>
 
         <!-- La clave lleva la posición y la etiqueta, no sólo el valor: un
@@ -586,6 +700,61 @@ const kindLabel = computed(() => {
               size="sm"
               :label="copied === profile.handle ? t('contact.copied') : t('contact.copy')"
               @click="copy(profile.handle)" />
+          </div>
+        </section>
+
+        <section v-if="relations.length > 0" class="flex flex-col gap-1" data-testid="relations">
+          <SectionHeading as="h2" :title="t('contact.relations')" />
+          <div
+            v-for="(relation, i) in relations"
+            :key="`${i}-${relation.kind}-${relation.name}`"
+            class="flex items-center gap-2 @max-[12rem]:flex-wrap"
+            :class="NARROW_ROW_WRAP">
+            <span class="min-w-0 flex-1 truncate text-sm @max-[12rem]:basis-full" :class="[NARROW_WRAP, NARROW_FULL_LINE]">
+              <span class="text-tx-muted text-xs">{{ relationPrefix(relation) }}</span>{{ relation.name }}
+            </span>
+            <ActionButton
+              class="shrink-0"
+              v-if="relation.contact"
+              variant="ghost"
+              size="sm"
+              :label="t('contact.open')"
+              @click="openRelated(relation.contact)" />
+          </div>
+        </section>
+
+        <!-- El organigrama: el árbol jefe/asistente de la organización, como lista
+             con sangría. La sangría es sólo visual; la jerarquía la lleva el
+             `role="tree"` con el `aria-level` de cada renglón, para que un lector
+             de pantalla sepa quién depende de quién y no reciba una lista plana.
+             El contacto que se está viendo va resaltado. -->
+        <section v-if="orgChart.length > 0" class="flex flex-col gap-1" data-testid="org-chart">
+          <SectionHeading as="h2" :title="t('contact.orgChart')" />
+          <div role="tree" :aria-label="t('contact.orgChart')" class="flex flex-col gap-1">
+            <div
+              v-for="node in orgChart"
+              :key="`org-${node.contact.uid}`"
+              role="treeitem"
+              :aria-level="node.depth + 1"
+              :aria-selected="node.current"
+              class="flex items-center gap-2 @max-[12rem]:flex-wrap"
+              :class="NARROW_ROW_WRAP"
+              :style="{ paddingInlineStart: `${node.depth * 1.25}rem` }">
+              <span
+                class="min-w-0 flex-1 truncate text-sm @max-[12rem]:basis-full"
+                :class="[NARROW_WRAP, NARROW_FULL_LINE, node.current ? 'font-semibold' : '']">
+                {{ node.contact.name || t('lista.sinNombre') }}
+                <span v-if="node.relation === 'assistant'" class="text-tx-muted text-xs">· {{ t('form.relations.assistant') }}</span>
+              </span>
+              <ActionButton
+                class="shrink-0"
+                v-if="!node.current"
+                variant="ghost"
+                size="sm"
+                :label="t('contact.open')"
+                v-bind="{ 'aria-label': interpolar(t('contact.openNamed'), node.contact.name || t('lista.sinNombre')) }"
+                @click="openRelated(node.contact)" />
+            </div>
           </div>
         </section>
 

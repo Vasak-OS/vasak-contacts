@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import { invoke } from '@tauri-apps/api/core';
+import { save } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import {
 	ActionButton,
@@ -21,6 +23,7 @@ import { useNarrowRow } from '@/composables/use-narrow-row';
 import { useOwnCard } from '@/composables/use-own-card';
 import WindowAppLayout from '@/layouts/WindowAppLayout.vue';
 import type { Contact } from '@/tools/address-book';
+import { contactsToCsv } from '@/tools/csv';
 import { claveSegunCantidad, interpolar } from '@/tools/interpolar';
 import { type Pane, paneClass } from '@/tools/narrow-layout';
 import { isStorePermissionDenied, reaskNoticeKey } from '@/tools/store-permission';
@@ -52,6 +55,13 @@ const {
 	toggleBook,
 	toggleCategory,
 	clearCategories,
+	duplicateCount,
+	onlyDuplicates,
+	toggleOnlyDuplicates,
+	duplicateGroupOf,
+	mergeMembersOf,
+	mergeGroup,
+	unmerge,
 } = useAgenda(() => locale.value);
 
 /**
@@ -175,6 +185,83 @@ async function removeContact(contact: Contact) {
 	actionNotice.value = error ? writeErrorText(error) : '';
 }
 
+/** Mientras se exporta: desactiva el botón para no abrir dos diálogos. */
+const exporting = ref(false);
+/**
+ * Exporta a CSV lo que se está viendo —respeta los filtros y la búsqueda—. La
+ * ruta la elige la persona en el diálogo del sistema; si cancela, no pasa nada.
+ * El archivo lo escribe el programa (`exportar_csv`), no la ventana.
+ */
+async function exportarCsv() {
+	if (exporting.value || visibles.value.length === 0) {
+		return;
+	}
+	exporting.value = true;
+	actionNotice.value = '';
+	try {
+		// El CSV se arma ANTES de abrir el diálogo: mientras `save()` espera, una
+		// recarga del almacén (`onStoreChanged` → `cargar()`) puede reasignar
+		// `contactos` y dejar `visibles` vacío, y entonces se exportaría una
+		// agenda vacía sobre el archivo elegido.
+		const csv = contactsToCsv(visibles.value);
+		const ruta = await save({
+			defaultPath: 'contactos.csv',
+			filters: [{ name: 'CSV', extensions: ['csv'] }],
+		});
+		if (!ruta) {
+			return;
+		}
+		await invoke('exportar_csv', { ruta, csv });
+	} catch (e) {
+		actionNotice.value = interpolar(t('exportar.error'), String(e));
+	} finally {
+		exporting.value = false;
+	}
+}
+
+/**
+ * Exporta a vCard (`exportar_vcf`). A diferencia del CSV no sale «lo que se ve»:
+ * el programa lee las tarjetas crudas del almacén, por cuenta. Se exporta cada
+ * cuenta que tiene contactos a la vista (casi siempre una), con su diálogo, y
+ * con `addressBookId` vacío = toda la cuenta.
+ */
+async function exportarVcf() {
+	if (exporting.value || visibles.value.length === 0) {
+		return;
+	}
+	exporting.value = true;
+	actionNotice.value = '';
+	try {
+		const accountIds = [...new Set(visibles.value.map((c) => c.account_id))];
+		for (const accountId of accountIds) {
+			// Con varias cuentas, cada diálogo propone un nombre propio para que no
+			// se pisen entre sí; el nombre se limpia de lo que un archivo no admite.
+			const nombre = cuentas.value.find((cuenta) => cuenta.id === accountId)?.nombre ?? accountId;
+			const seguro = nombre.replace(/[^\p{L}\p{N}._@-]+/gu, '_').slice(0, 60);
+			const ruta = await save({
+				title: accountIds.length > 1 ? nombre : undefined,
+				defaultPath: accountIds.length > 1 ? `contactos-${seguro}.vcf` : 'contactos.vcf',
+				filters: [{ name: 'vCard', extensions: ['vcf'] }],
+			});
+			if (!ruta) {
+				return;
+			}
+			await invoke('exportar_vcf', { ruta, accountId, addressBookId: '' });
+		}
+	} catch (e) {
+		// Marcas estables del programa: el texto lo pone la ventana, en el idioma de la sesión.
+		const marca = String(e);
+		actionNotice.value =
+			marca === 'export-no-contacts'
+				? t('exportar.sinContactos')
+				: marca === 'export-too-large'
+					? t('exportar.demasiado')
+					: interpolar(t('exportar.error'), marca);
+	} finally {
+		exporting.value = false;
+	}
+}
+
 /**
  * El botón de «volver a pedir el permiso»: mientras pide se desactiva —no es
  * instantáneo y dos clics seguidos chocan con el techo de uno por minuto— y, si
@@ -287,6 +374,28 @@ onMounted(cargar);
         :icon-alt="t('form.newTitle')"
         :title="t('form.newTitle')"
         @click="openNew()" />
+      <!-- Exportar a CSV lo que se está viendo. Sólo si hay algo que exportar. -->
+      <ActionButton
+        v-if="!sinPermiso && visibles.length > 0"
+        variant="ghost"
+        label=""
+        icon="document-save"
+        :loading="exporting"
+        :icon-alt="t('exportar.csv')"
+        :title="t('exportar.csv')"
+        v-bind="{ 'data-testid': 'export-csv' }"
+        @click="exportarCsv()" />
+      <!-- Exportar a vCard la cuenta de lo que se está viendo. -->
+      <ActionButton
+        v-if="!sinPermiso && visibles.length > 0"
+        variant="ghost"
+        label=""
+        icon="document-save-as"
+        :loading="exporting"
+        :icon-alt="t('exportar.vcf')"
+        :title="t('exportar.vcf')"
+        v-bind="{ 'data-testid': 'export-vcf' }"
+        @click="exportarVcf()" />
       <!-- Mi código QR: el de la tarjeta propia. Sólo si hay agenda que mirar. -->
       <ActionButton
         v-if="!sinPermiso && contactos.length > 0"
@@ -386,12 +495,15 @@ onMounted(cargar);
         :hidden-books="hiddenBooks"
         :categories="categories"
         :selected-categories="selectedCategories"
+        :duplicate-count="duplicateCount"
+        :only-duplicates="onlyDuplicates"
         v-bind="{ 'data-pane': 'accounts' }"
         :class="paneClass('accounts', pane)"
         @forward="go('list')"
         @toggle-book="toggleBook"
         @toggle-category="toggleCategory"
-        @clear-categories="clearCategories" />
+        @clear-categories="clearCategories"
+        @toggle-duplicates="toggleOnlyDuplicates" />
       <ContactList
         :contacts="visibles"
         :selected="elegido"
@@ -406,6 +518,9 @@ onMounted(cargar);
       <ContactDetail
         :contact="elegido"
         :is-own="own.isOwn(elegido)"
+        :all-contacts="contactos"
+        :duplicate-group="elegido ? duplicateGroupOf(elegido) : []"
+        :merge-members="elegido ? mergeMembersOf(elegido) : []"
         v-bind="{ 'data-pane': 'detail' }"
         :class="paneClass('detail', pane)"
         @back="go('list')"
@@ -413,7 +528,10 @@ onMounted(cargar);
         @remove="removeContact"
         @resolve="openConflict"
         @qr="openQr"
-        @toggle-own="own.toggle" />
+        @open="select"
+        @toggle-own="own.toggle"
+        @merge="mergeGroup"
+        @unmerge="unmerge" />
     </template>
 
     <!-- El aviso de que un borrado no se pudo: una barra al pie, que se cierra.

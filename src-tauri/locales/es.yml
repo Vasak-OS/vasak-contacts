@@ -42,7 +42,12 @@ contact:
   copy: Copiar
   copied: Copiado
   open: Abrir
+  # `{0}` es el nombre del contacto, para el nombre accesible del botón en el organigrama.
+  openNamed: "Abrir a {0}"
   relations: Relaciones
+  orgChart: Organigrama
+  # `{0}` es el tipo de relación, para mostrarla desde el otro lado: «jefe/a de».
+  relationInverse: "{0} de"
   # `{0}` es el nombre del contacto.
   photoAlt: "Foto de {0}"
   photoTooLarge: La foto de esta tarjeta es demasiado grande para mostrarla.
@@ -93,6 +98,7 @@ form:
   addEmail: Agregar correo
   addPhone: Agregar teléfono
   addRelation: Agregar relación
+  addAddress: Agregar dirección
   remove: Quitar
   cancel: Cancelar
   create: Crear
@@ -107,6 +113,15 @@ form:
   deleteConfirm: "¿Borrar a {0}? No se puede deshacer."
   denied: No diste permiso para cambiar los contactos guardados en el sistema.
   error: No se pudo completar el cambio.
+  # Las partes de una dirección postal, para los campos del formulario.
+  address:
+    street: Calle y número
+    extended: Piso, depto
+    poBox: Apartado de correos
+    city: Ciudad
+    region: Provincia o estado
+    postalCode: Código postal
+    country: País
   # Los vínculos de una relación, para el selector del formulario.
   relations:
     spouse: cónyuge
@@ -117,12 +132,37 @@ form:
     partner: pareja
     assistant: asistente
     manager: jefe/a
+    colleague: colega
     other: otro
 # Elegir qué libretas se ven y filtrar por categoría, en el panel de cuentas.
 filtros:
   libretas: Libretas
   categorias: Categorías
   limpiarCategorias: Quitar el filtro de categorías
+# El aviso discreto de posibles tarjetas repetidas, en el panel de cuentas.
+duplicados:
+  # `{0}` es cuántas tarjetas parecen repetidas.
+  posiblesOne: "{0} posible repetido"
+  posiblesOther: "{0} posibles repetidos"
+  verTodos: Ver toda la agenda
+  # El aviso en la ficha cuando parece repetida, para unirla.
+  unirTitulo: Posible repetido
+  # `{0}` es cuántas tarjetas parecen la misma persona.
+  unirCuerpo: "Estas {0} tarjetas parecen la misma persona. Se unen acá, no en el servidor, y se puede deshacer."
+  unir: Unir
+  # El aviso en una ficha ya unida, para separarla.
+  unidaTitulo: Tarjetas unidas
+  # `{0}` son los nombres de las tarjetas que se unieron.
+  unidaCuerpo: "Unida de: {0}. La unión es local y se puede deshacer."
+  separar: Separar
+# Exportar la agenda a un archivo.
+exportar:
+  csv: Exportar a CSV
+  vcf: Exportar a vCard
+  # `{0}` es el motivo del error.
+  error: "No se pudo exportar: {0}"
+  sinContactos: No hay contactos para exportar.
+  demasiado: La cuenta tiene demasiados contactos para exportar de una vez.
 # Los botones de ir y volver entre columnas, con la ventana angosta.
 nav:
   accounts: Cuentas

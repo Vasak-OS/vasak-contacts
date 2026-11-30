@@ -31,7 +31,12 @@ contact:
   copy: Copy
   copied: Copied
   open: Open
+  # `{0}` is the contact name, for the accessible name of the org-chart open button.
+  openNamed: "Open {0}"
   relations: Relationships
+  orgChart: Org chart
+  # `{0}` is the relationship kind, shown from the other side: "manager of".
+  relationInverse: "{0} of"
   photoAlt: "Photo of {0}"
   photoTooLarge: The photo on this card is too large to show.
   photoInsecure: The photo is at an unencrypted address and is not downloaded.
@@ -79,6 +84,7 @@ form:
   addEmail: Add email
   addPhone: Add phone
   addRelation: Add relationship
+  addAddress: Add address
   remove: Remove
   cancel: Cancel
   create: Create
@@ -90,6 +96,15 @@ form:
   deleteConfirm: "Delete {0}? This cannot be undone."
   denied: You have not allowed changing the contacts stored on the system.
   error: The change could not be completed.
+  # Las partes de una dirección postal, para los campos del formulario.
+  address:
+    street: Street and number
+    extended: Apartment, suite
+    poBox: PO box
+    city: City
+    region: State or province
+    postalCode: Postal code
+    country: Country
   # Los vínculos de una relación, para el selector del formulario.
   relations:
     spouse: spouse
@@ -100,13 +115,37 @@ form:
     partner: partner
     assistant: assistant
     manager: manager
+    colleague: colleague
     other: other
 # Elegir qué libretas se ven y filtrar por categoría, en el panel de cuentas.
 filtros:
   libretas: Address books
   categorias: Categories
   limpiarCategorias: Clear the category filter
-# Los botones de ir y volver entre columnas, con la ventana angosta.
+# El aviso discreto de posibles tarjetas repetidas, en el panel de cuentas.
+duplicados:
+  # `{0}` es cuántas tarjetas parecen repetidas.
+  posiblesOne: "{0} possible duplicate"
+  posiblesOther: "{0} possible duplicates"
+  verTodos: Show all contacts
+  # El aviso en la ficha cuando parece repetida, para unirla.
+  unirTitulo: Possible duplicate
+  # `{0}` es cuántas tarjetas parecen la misma persona.
+  unirCuerpo: "These {0} cards look like the same person. They merge here, not on the server, and it can be undone."
+  unir: Merge
+  # El aviso en una ficha ya unida, para separarla.
+  unidaTitulo: Merged cards
+  # `{0}` son los nombres de las tarjetas que se unieron.
+  unidaCuerpo: "Merged from: {0}. The merge is local and can be undone."
+  separar: Separate
+# Exportar la agenda a un archivo.
+exportar:
+  csv: Export to CSV
+  vcf: Export to vCard
+  # `{0}` es el motivo del error.
+  error: "Could not export: {0}"
+  sinContactos: No contacts to export.
+  demasiado: This account has too many contacts to export at once.
 nav:
   accounts: Accounts
   contacts: Contacts
