@@ -581,6 +581,11 @@ pub async fn read_mail_history(
 
 #[cfg(test)]
 mod tests {
+    // Cada prueba toma `test_bus::exclusive()` para serializar el acceso al bus
+    // D-Bus de prueba compartido; ese guard se retiene a propósito durante los
+    // awaits de la prueba, que es justo lo que el lock serializa.
+    #![allow(clippy::await_holding_lock)]
+
     use std::cell::RefCell;
 
     use super::*;
