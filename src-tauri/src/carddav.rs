@@ -168,6 +168,24 @@ pub fn tarjetas_de(xml: &str, base: &Url) -> Result<Vec<(String, String)>, DavEr
         .collect())
 }
 
+/// Si el servidor **cortó** la respuesta a una búsqueda.
+///
+/// Cuando una `addressbook-query` matchea más de lo que el servidor devuelve,
+/// RFC 6352 §8.6.2 pide que conteste 207 con un `DAV:status` de la colección de
+/// **507** (y, si quiere, resultados parciales). Sin mirarlo, esos parciales
+/// vuelven como si fueran todo, y quien busca no se entera de que faltan: la
+/// misma diferencia entre «no hay nadie» y «no sé a quién tengo» que el resto
+/// del módulo se cuida de decir. Se busca cualquier `status` del documento que
+/// nombre el 507; un XML que no se entiende es error, no «no truncado».
+pub fn respuesta_truncada(xml: &str) -> Result<bool, DavError> {
+    let documento = dav::parse_xml(xml, &LIMITES)?;
+    Ok(documento
+        .descendants()
+        .filter(|n| n.has_tag_name((NS_DAV, "status")))
+        .filter_map(|n| n.text())
+        .any(|t| t.contains("507")))
+}
+
 /// El cuerpo del `PROPFIND` que pide las libretas.
 pub fn consulta_de_libretas() -> String {
     format!(
@@ -463,11 +481,17 @@ pub async fn contactos(
     credencial: &crate::accounts::Credencial,
     libreta: &str,
 ) -> Result<Vec<Contact>, String> {
-    report(credencial, libreta, consulta_de_tarjetas()).await
+    // La carga completa trae la libreta entera: el truncado no se usa acá (si el
+    // servidor cortara una carga sin filtro sería su propio arreglo, con la
+    // libreta grande detrás). Sólo importan los contactos.
+    report(credencial, libreta, consulta_de_tarjetas())
+        .await
+        .map(|(contactos, _truncada)| contactos)
 }
 
 /// Los contactos de una libreta **que coinciden con lo que se escribió**,
-/// filtrando en el servidor (`addressbook-query`, ver [`consulta_de_busqueda`]).
+/// filtrando en el servidor (`addressbook-query`, ver [`consulta_de_busqueda`]),
+/// y si el servidor **truncó** la respuesta.
 ///
 /// Para las libretas grandes que no se traen enteras. Mismas garantías que
 /// [`contactos`]: `https`, sin redirecciones, y la dirección contra la de la
@@ -476,18 +500,19 @@ pub async fn buscar(
     credencial: &crate::accounts::Credencial,
     libreta: &str,
     termino: &str,
-) -> Result<Vec<Contact>, String> {
+) -> Result<(Vec<Contact>, bool), String> {
     report(credencial, libreta, consulta_de_busqueda(termino)).await
 }
 
 /// Manda un `REPORT` con `cuerpo` a una libreta y arma los contactos de lo que
-/// contesta. Lo comparten [`contactos`] (sin filtro) y [`buscar`] (con filtro):
-/// cambia el cuerpo, no las garantías.
+/// contesta, con una marca de si el servidor **truncó** la respuesta. Lo
+/// comparten [`contactos`] (sin filtro) y [`buscar`] (con filtro): cambia el
+/// cuerpo, no las garantías.
 async fn report(
     credencial: &crate::accounts::Credencial,
     libreta: &str,
     cuerpo: String,
-) -> Result<Vec<Contact>, String> {
+) -> Result<(Vec<Contact>, bool), String> {
     let home = direccion_de(credencial)?;
     let pedido = dav::resolve_href(&home, libreta).map_err(|e| e.to_string())?;
     if pedido.origin() != home.origin() {
@@ -518,11 +543,17 @@ async fn report(
         .map_err(|e| DavError::network(e.without_url()).to_string())?;
 
     let xml = cuerpo_con_tope(respuesta).await?;
-    let tarjetas = dav::off_runtime(move || tarjetas_de(&xml, &pedido))
-        .await
-        .map_err(|e| e.to_string())?;
+    let (tarjetas, truncada) = dav::off_runtime(move || {
+        // La marca de truncado se lee del mismo documento: separar los dos
+        // recorridos en dos parseos sería leer dos veces lo que puede pesar
+        // megas.
+        let truncada = respuesta_truncada(&xml)?;
+        Ok::<_, DavError>((tarjetas_de(&xml, &pedido)?, truncada))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
-    Ok(tarjetas
+    let contactos = tarjetas
         .into_iter()
         // Una respuesta puede traer varias tarjetas en el mismo bloque: hay
         // libretas exportadas que son un solo archivo con miles.
@@ -538,7 +569,8 @@ async fn report(
             contact.address_book_id = libreta.to_string();
             contact
         })
-        .collect())
+        .collect();
+    Ok((contactos, truncada))
 }
 
 fn metodo(nombre: &str) -> reqwest::Method {
@@ -809,6 +841,50 @@ END:VCARD
             );
             assert!(
                 matches!(tarjetas_de(basura, &base()), Err(DavError::BadXml(_))),
+                "{basura:?}",
+            );
+        }
+    }
+
+    /// **Un 507 de la colección quiere decir «te mandé sólo una parte».**
+    /// RFC 6352 §8.6.2: sin mirarlo, los parciales se ven como si fueran todo.
+    #[test]
+    fn un_507_en_la_colección_se_reconoce_como_respuesta_truncada() {
+        let xml = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
+  <d:response>
+    <d:href>/dav/addressbooks/users/ana/personal/</d:href>
+    <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+  </d:response>
+</d:multistatus>"#;
+        assert!(matches!(respuesta_truncada(xml), Ok(true)));
+    }
+
+    /// Una respuesta con tarjetas y sin 507 es completa.
+    #[test]
+    fn una_respuesta_de_tarjetas_sin_507_no_esta_truncada() {
+        assert!(matches!(respuesta_truncada(TARJETAS), Ok(false)));
+    }
+
+    /// Un status de éxito no se confunde con el corte.
+    #[test]
+    fn un_status_200_no_es_una_respuesta_truncada() {
+        let xml = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/dav/ana.vcf</d:href>
+    <d:status>HTTP/1.1 200 OK</d:status>
+  </d:response>
+</d:multistatus>"#;
+        assert!(matches!(respuesta_truncada(xml), Ok(false)));
+    }
+
+    /// Un XML roto no es «no truncada»: se dice, igual que en el resto.
+    #[test]
+    fn la_respuesta_truncada_de_un_xml_roto_es_un_error() {
+        for basura in ["no es xml", ""] {
+            assert!(
+                matches!(respuesta_truncada(basura), Err(DavError::BadXml(_))),
                 "{basura:?}",
             );
         }

@@ -175,7 +175,20 @@ pub async fn buscar_en_servidor(
     };
     for libreta in &libretas {
         match carddav::buscar(&credencial, &libreta.url, &query).await {
-            Ok(contactos) => lectura.contactos.extend(contactos),
+            Ok((contactos, truncada)) => {
+                lectura.contactos.extend(contactos);
+                // Si el servidor cortó la búsqueda (RFC 6352 §8.6.2), lo que
+                // vino es parcial: se avisa por el mismo canal que los fallos
+                // —la ventana lo muestra— para no dar los resultados a medias
+                // como si fueran todo. No es un fallo de lectura, es una
+                // lectura incompleta, y la diferencia importa.
+                if truncada {
+                    lectura.fallos.push(format!(
+                        "{}: hay más resultados de los que el servidor devolvió; afiná la búsqueda",
+                        libreta.nombre
+                    ));
+                }
+            }
             Err(e) => lectura.fallos.push(format!("{}: {e}", libreta.nombre)),
         }
     }
