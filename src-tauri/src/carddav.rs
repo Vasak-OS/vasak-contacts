@@ -188,6 +188,62 @@ pub fn consulta_de_tarjetas() -> String {
     )
 }
 
+/// Las propiedades de la vCard sobre las que busca el servidor: las mismas por
+/// las que busca la ventana en memoria (ver `tools/address-book.ts`).
+const CAMPOS_DE_BUSQUEDA: [&str; 6] = ["FN", "N", "NICKNAME", "EMAIL", "ORG", "TEL"];
+
+/// Escapa un texto para meterlo **dentro de un elemento XML**.
+///
+/// El término lo escribió quien busca, y va crudo en el cuerpo que se le manda
+/// al servidor: sin esto, un `<` corta el documento y un `&` lo invalida —y un
+/// servidor hostil no hace falta, basta con que alguien busque «Marsh & Co».
+/// El `&` va **primero**, o se re-escaparían los `&` que agregan los demás.
+fn escape_xml(texto: &str) -> String {
+    texto
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// El cuerpo del `REPORT` que pide **sólo las tarjetas que coinciden** con lo
+/// que se escribió, filtrando en el servidor (RFC 6352 §8.6).
+///
+/// Para las libretas que no se traen enteras: la de una empresa con cinco mil
+/// tarjetas no entra en memoria, y `addressbook-query` deja pedirle al servidor
+/// que filtre él. `test="anyof"` es un «o» entre campos —alcanza con que el
+/// término esté en alguno—, y `contains` es la subcadena. La colación
+/// `i;unicode-casemap` es la que el estándar obliga a soportar y la única que no
+/// distingue mayúsculas.
+///
+/// El filtro del servidor es **grueso a propósito**: distintos servidores
+/// ignoran o acotan el filtro, y ninguno hace la equivalencia fonética del
+/// español. La ventana vuelve a pasar lo que llega por su propia búsqueda
+/// (`searchMatches`), así que esto es sólo para no bajar la libreta entera; de
+/// más trae de sobra, de menos sería perder a alguien.
+pub fn consulta_de_busqueda(termino: &str) -> String {
+    let termino = escape_xml(termino);
+    let filtros: String = CAMPOS_DE_BUSQUEDA
+        .iter()
+        .map(|campo| {
+            format!(
+                r#"    <c:prop-filter name="{campo}"><c:text-match collation="i;unicode-casemap" match-type="contains">{termino}</c:text-match></c:prop-filter>"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<c:addressbook-query xmlns:d="DAV:" xmlns:c="{NS_CARDDAV}">
+  <d:prop><d:getetag/><c:address-data/></d:prop>
+  <c:filter test="anyof">
+{filtros}
+  </c:filter>
+</c:addressbook-query>"#
+    )
+}
+
 /// El cuerpo del `PROPFIND` que busca al principal de la persona: la carpeta
 /// dice quién es el usuario (`current-user-principal`) o, si no, de quién es
 /// (`owner`).
@@ -407,6 +463,31 @@ pub async fn contactos(
     credencial: &crate::accounts::Credencial,
     libreta: &str,
 ) -> Result<Vec<Contact>, String> {
+    report(credencial, libreta, consulta_de_tarjetas()).await
+}
+
+/// Los contactos de una libreta **que coinciden con lo que se escribió**,
+/// filtrando en el servidor (`addressbook-query`, ver [`consulta_de_busqueda`]).
+///
+/// Para las libretas grandes que no se traen enteras. Mismas garantías que
+/// [`contactos`]: `https`, sin redirecciones, y la dirección contra la de la
+/// cuenta antes de mandar nada.
+pub async fn buscar(
+    credencial: &crate::accounts::Credencial,
+    libreta: &str,
+    termino: &str,
+) -> Result<Vec<Contact>, String> {
+    report(credencial, libreta, consulta_de_busqueda(termino)).await
+}
+
+/// Manda un `REPORT` con `cuerpo` a una libreta y arma los contactos de lo que
+/// contesta. Lo comparten [`contactos`] (sin filtro) y [`buscar`] (con filtro):
+/// cambia el cuerpo, no las garantías.
+async fn report(
+    credencial: &crate::accounts::Credencial,
+    libreta: &str,
+    cuerpo: String,
+) -> Result<Vec<Contact>, String> {
     let home = direccion_de(credencial)?;
     let pedido = dav::resolve_href(&home, libreta).map_err(|e| e.to_string())?;
     if pedido.origin() != home.origin() {
@@ -431,7 +512,7 @@ pub async fn contactos(
         // servidores que sin esto devuelven vacío.
         .header("Depth", "1")
         .header("Content-Type", "application/xml; charset=utf-8")
-        .body(consulta_de_tarjetas())
+        .body(cuerpo)
         .send()
         .await
         .map_err(|e| DavError::network(e.without_url()).to_string())?;
@@ -830,6 +911,96 @@ END:VCARD
         assert!(roxmltree::Document::parse(&consulta_de_tarjetas()).is_ok());
         assert!(roxmltree::Document::parse(&consulta_de_principal()).is_ok());
         assert!(roxmltree::Document::parse(&consulta_de_direccion_propia()).is_ok());
+    }
+
+    #[test]
+    fn escape_xml_escapa_los_cinco_caracteres_especiales() {
+        assert_eq!(escape_xml("&"), "&amp;");
+        assert_eq!(escape_xml("<"), "&lt;");
+        assert_eq!(escape_xml(">"), "&gt;");
+        assert_eq!(escape_xml("\""), "&quot;");
+        assert_eq!(escape_xml("'"), "&apos;");
+    }
+
+    #[test]
+    fn escape_xml_escapa_el_ampersand_primero_sin_reescapar() {
+        assert_ne!(escape_xml("&"), "&amp;amp;");
+        assert_eq!(escape_xml("a<&>b"), "a&lt;&amp;&gt;b");
+    }
+
+    #[test]
+    fn escape_xml_deja_el_texto_normal_sin_cambios() {
+        assert_eq!(escape_xml("Gonzalez"), "Gonzalez");
+        assert_eq!(escape_xml("María Pérez"), "María Pérez");
+    }
+
+    #[test]
+    fn la_consulta_de_busqueda_es_xml_valido_aun_con_un_termino_hostil() {
+        for termino in [
+            "Gonzalez",
+            "Marsh & <Co>",
+            r#""><c:prop-filter name="X">"#,
+            "</c:text-match></c:prop-filter></c:filter>",
+        ] {
+            let cuerpo = consulta_de_busqueda(termino);
+            assert!(
+                roxmltree::Document::parse(&cuerpo).is_ok(),
+                "no parsea con el término {termino:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_termino_hostil_viaja_como_texto_y_no_inyecta_elementos() {
+        let termino = r#""><c:prop-filter name="X">"#;
+        let cuerpo = consulta_de_busqueda(termino);
+        let doc = roxmltree::Document::parse(&cuerpo).unwrap();
+        let filtros: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("prop-filter"))
+            .collect();
+        assert_eq!(filtros.len(), CAMPOS_DE_BUSQUEDA.len());
+        assert!(filtros.iter().all(|n| n.attribute("name") != Some("X")));
+        for filtro in filtros {
+            let texto = filtro
+                .children()
+                .find(|n| n.has_tag_name("text-match"))
+                .and_then(|n| n.text());
+            assert_eq!(texto, Some(termino));
+        }
+    }
+
+    #[test]
+    fn la_consulta_de_busqueda_filtra_por_los_seis_campos_con_el_termino() {
+        let cuerpo = consulta_de_busqueda("Gonzalez");
+        let doc = roxmltree::Document::parse(&cuerpo).unwrap();
+        let filter = doc
+            .descendants()
+            .find(|n| n.has_tag_name("filter"))
+            .expect("falta c:filter");
+        assert_eq!(filter.attribute("test"), Some("anyof"));
+        let campos: Vec<_> = filter
+            .children()
+            .filter(|n| n.has_tag_name("prop-filter"))
+            .map(|n| n.attribute("name").unwrap().to_string())
+            .collect();
+        assert_eq!(campos, ["FN", "N", "NICKNAME", "EMAIL", "ORG", "TEL"]);
+        for filtro in filter.children().filter(|n| n.has_tag_name("prop-filter")) {
+            let coincide = filtro
+                .children()
+                .find(|n| n.has_tag_name("text-match"))
+                .expect("falta c:text-match");
+            assert_eq!(coincide.attribute("match-type"), Some("contains"));
+            assert_eq!(coincide.attribute("collation"), Some("i;unicode-casemap"));
+            assert_eq!(coincide.text(), Some("Gonzalez"));
+        }
+    }
+
+    #[test]
+    fn la_consulta_sin_filtrar_sigue_sin_filtro() {
+        let cuerpo = consulta_de_tarjetas();
+        let doc = roxmltree::Document::parse(&cuerpo).unwrap();
+        assert!(!doc.descendants().any(|n| n.has_tag_name("filter")));
     }
 
     /// Un `principal-address` con lo que el servidor quiera adentro del `href`.

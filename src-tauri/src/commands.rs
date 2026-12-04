@@ -141,6 +141,47 @@ pub async fn own_card_address(account_id: String) -> Result<Option<String>, Stri
     carddav::direccion_propia(&credencial).await
 }
 
+/// Busca en el servidor de una cuenta, para las libretas que no se traen
+/// enteras (una agenda de empresa con miles de tarjetas no entra en memoria).
+///
+/// Filtra en el servidor con `addressbook-query` (ver [`carddav::buscar`]) y
+/// devuelve lo que coincide en **todas** las libretas de la cuenta. La ventana
+/// le pone a cada contacto de qué cuenta es y lo vuelve a pasar por su propia
+/// búsqueda —el filtro del servidor es grueso—, igual que con lo que ya tiene
+/// en memoria.
+///
+/// Va al servidor, así que pide la credencial de la cuenta (el diálogo de
+/// permiso la primera vez), igual que [`own_card_address`]. Un término vacío no
+/// llega a la red: sin algo que buscar no hay nada que pedir.
+///
+/// Una libreta que falla **no corta la búsqueda de las demás**: en una búsqueda
+/// lo que importa es traer lo que se encontró, y una libreta caída que vuelva
+/// vacía es mejor que un error que tape también a las que sí respondieron. El
+/// motivo de cada una que falló va en `fallos`, para que la ventana lo avise.
+#[tauri::command]
+pub async fn buscar_en_servidor(
+    account_id: String,
+    query: String,
+) -> Result<LecturaDeCuenta, String> {
+    if query.trim().is_empty() {
+        return Ok(LecturaDeCuenta::default());
+    }
+    let credencial = accounts::credencial_de(&account_id).await?;
+    let libretas = carddav::libretas(&credencial).await?;
+
+    let mut lectura = LecturaDeCuenta {
+        libretas: libretas.clone(),
+        ..Default::default()
+    };
+    for libreta in &libretas {
+        match carddav::buscar(&credencial, &libreta.url, &query).await {
+            Ok(contactos) => lectura.contactos.extend(contactos),
+            Err(e) => lectura.fallos.push(format!("{}: {e}", libreta.nombre)),
+        }
+    }
+    Ok(lectura)
+}
+
 /// Crea o edita un contacto en el almacén del sistema.
 ///
 /// `payload` es el parche que arma la ventana (`src/tools/contact-patch.ts`):

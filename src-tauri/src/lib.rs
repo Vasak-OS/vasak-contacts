@@ -58,6 +58,7 @@ pub fn run() {
             photos::contact_photo,
             qr::generate_vcard_qr,
             commands::own_card_address,
+            commands::buscar_en_servidor,
             commands::exportar_csv,
             commands::exportar_vcf,
             commands::webkit::tune_webview,
