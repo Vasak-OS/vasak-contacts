@@ -509,6 +509,19 @@ export function useAgenda(locale: () => string) {
 		elegido.value = contacto;
 	}
 
+	/**
+	 * La clave con que se deduplica un contacto contra lo que ya está en la
+	 * agenda. El almacén entrega `url` como `store:{cuenta}:{href}` (ver
+	 * `store::identity`), pero la búsqueda en el servidor lo entrega con el `href`
+	 * pelado (ver `Contact.url`). Para que un contacto del almacén y su copia del
+	 * servidor se reconozcan como el mismo, a lo del servidor se le antepone su
+	 * cuenta, igual que hace el almacén. Dos cuentas con el mismo `href` quedan
+	 * distintas, que es lo correcto: son contactos de cuentas distintas.
+	 */
+	function claveDeDedup(c: Contact): string {
+		return c.from_server ? `store:${c.account_id}:${c.url}` : c.url;
+	}
+
 	/** Mientras una búsqueda en el servidor está en vuelo, para el estado del botón. */
 	const buscandoEnServidor = ref(false);
 
@@ -527,14 +540,19 @@ export function useAgenda(locale: () => string) {
 	 * Sin algo que buscar no hace nada: igual que el comando, no le pega a la red.
 	 */
 	async function buscarEnServidor() {
-		if (consulta.value.trim().length === 0) {
+		// El término se fija **una vez**, antes del primer `await`: si la persona
+		// sigue escribiendo mientras una cuenta está en vuelo, la siguiente no
+		// puede terminar buscando otra cosa (buscaría «Zoe» en la cuenta 2 una
+		// búsqueda que arrancó por «Ana», y los Ana de la cuenta 2 se perderían).
+		const query = consulta.value;
+		if (query.trim().length === 0) {
 			return;
 		}
 		buscandoEnServidor.value = true;
 		const nuevosAvisos: string[] = [];
 		// Lo ya presente, para no doblarlo; se va llenando con lo que se agrega
 		// para que dos cuentas no metan la misma tarjeta dos veces.
-		const vistos = new Set(contactos.value.map((c) => c.url));
+		const vistos = new Set(contactos.value.map(claveDeDedup));
 		const aAgregar: Contact[] = [];
 		try {
 			for (const cuenta of cuentas.value) {
@@ -544,15 +562,21 @@ export function useAgenda(locale: () => string) {
 				try {
 					const lectura = await invoke<LecturaDeCuenta>('buscar_en_servidor', {
 						accountId: cuenta.id,
-						query: consulta.value,
+						query,
 					});
 					for (const contacto of lectura.contactos) {
-						if (contacto.url && vistos.has(contacto.url)) {
+						// Contra la forma del almacén —ver `claveDeDedup`—: lo del
+						// servidor llega con el `href` pelado y el almacén lo guarda
+						// como `store:{cuenta}:{href}`, así que comparar los `url`
+						// crudos nunca reconocería a un contacto ya bajado.
+						const clave = `store:${cuenta.id}:${contacto.url}`;
+						if (vistos.has(clave)) {
 							continue;
 						}
-						vistos.add(contacto.url);
+						vistos.add(clave);
 						// La cuenta la pone la ventana, como en `cargar`; la marca de
-						// origen es para la insignia de la lista.
+						// origen es para la insignia de la lista. El `url` queda con el
+						// `href` pelado, como lo entrega el servidor (ver `Contact.url`).
 						aAgregar.push({ ...contacto, account_id: cuenta.id, from_server: true });
 					}
 					nuevosAvisos.push(...lectura.fallos);

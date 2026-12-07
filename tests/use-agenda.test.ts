@@ -651,16 +651,17 @@ describe('la búsqueda en el servidor', () => {
 		expect(searches()[0]?.args).toEqual({ accountId: 'a1', query: 'Zoe' });
 	});
 
-	test('no dobla al contacto del servidor que ya estaba en la agenda, ni entre dos cuentas', async () => {
+	test('no dobla al contacto que el almacén ya bajó (el servidor lo da con el href pelado) y suma el que falta', async () => {
+		const BARE_ANA_URL = 'https://x/ana.vcf';
 		answerCommand('listar_cuentas', () => ACCOUNTS);
 		answerCommand('contactos_de_la_cuenta', (args) => ({
 			libretas: [],
 			contactos: args?.accountId === 'a1' ? [ANA] : [],
 			fallos: [],
 		}));
-		answerCommand(SEARCH, () => ({
+		answerCommand(SEARCH, (args) => ({
 			libretas: [],
-			contactos: [{ ...ANA }, ZOE],
+			contactos: args?.accountId === 'a1' ? [{ ...ANA, url: BARE_ANA_URL }, ZOE] : [],
 			fallos: [],
 		}));
 		const { contactos, consulta, cargar, buscarEnServidor } = agenda();
@@ -669,9 +670,14 @@ describe('la búsqueda en el servidor', () => {
 
 		await buscarEnServidor();
 
-		expect(contactos.value.filter((c) => c.url === ANA.url)).toHaveLength(1);
-		expect(contactos.value.filter((c) => c.url === SERVER_URL)).toHaveLength(1);
-		expect(contactos.value.find((c) => c.url === ANA.url)?.from_server).toBeUndefined();
+		const anas = contactos.value.filter((c) => c.name === 'Ana Pérez');
+		expect(anas).toHaveLength(1);
+		expect(anas[0]?.url).toBe(ANA.url);
+		expect(anas[0]?.from_server).toBeUndefined();
+		const zoes = contactos.value.filter((c) => c.name === 'Zoe Servidor');
+		expect(zoes).toHaveLength(1);
+		expect(zoes[0]?.url).toBe(SERVER_URL);
+		expect(zoes[0]?.from_server).toBe(true);
 	});
 
 	test('los fallos del servidor y la cuenta que lanza llegan a los avisos sin cortar a las demás', async () => {
