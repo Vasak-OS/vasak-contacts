@@ -509,6 +509,68 @@ export function useAgenda(locale: () => string) {
 		elegido.value = contacto;
 	}
 
+	/** Mientras una búsqueda en el servidor está en vuelo, para el estado del botón. */
+	const buscandoEnServidor = ref(false);
+
+	/**
+	 * Busca en el servidor (CardDAV) lo que la búsqueda local no encontró: para
+	 * las libretas grandes de empresa, que no se bajan enteras (vasak-contacts#7,
+	 * punto 3). El filtro lo hace el servidor con `addressbook-query`; el comando
+	 * `buscar_en_servidor` es por cuenta y recorre todas sus libretas.
+	 *
+	 * Lo que vuelve se **suma** a la agenda con la marca `from_server` —para la
+	 * insignia «del servidor»— y deduplicado por `url`, así no se dobla lo que ya
+	 * estaba bajado. Es efímero: la próxima recarga del almacén (`cargar`) lo
+	 * reemplaza y se va, que es lo esperado. Una cuenta que falla no corta a las
+	 * demás, como en `cargar`; su motivo se suma a los avisos.
+	 *
+	 * Sin algo que buscar no hace nada: igual que el comando, no le pega a la red.
+	 */
+	async function buscarEnServidor() {
+		if (consulta.value.trim().length === 0) {
+			return;
+		}
+		buscandoEnServidor.value = true;
+		const nuevosAvisos: string[] = [];
+		// Lo ya presente, para no doblarlo; se va llenando con lo que se agrega
+		// para que dos cuentas no metan la misma tarjeta dos veces.
+		const vistos = new Set(contactos.value.map((c) => c.url));
+		const aAgregar: Contact[] = [];
+		try {
+			for (const cuenta of cuentas.value) {
+				if (cuenta.necesita_reconectarse) {
+					continue;
+				}
+				try {
+					const lectura = await invoke<LecturaDeCuenta>('buscar_en_servidor', {
+						accountId: cuenta.id,
+						query: consulta.value,
+					});
+					for (const contacto of lectura.contactos) {
+						if (contacto.url && vistos.has(contacto.url)) {
+							continue;
+						}
+						vistos.add(contacto.url);
+						// La cuenta la pone la ventana, como en `cargar`; la marca de
+						// origen es para la insignia de la lista.
+						aAgregar.push({ ...contacto, account_id: cuenta.id, from_server: true });
+					}
+					nuevosAvisos.push(...lectura.fallos);
+				} catch (e) {
+					nuevosAvisos.push(`${cuenta.nombre}: ${e}`);
+				}
+			}
+			if (aAgregar.length > 0) {
+				contactos.value = [...contactos.value, ...aAgregar];
+			}
+			if (nuevosAvisos.length > 0) {
+				avisos.value = [...avisos.value, ...nuevosAvisos];
+			}
+		} finally {
+			buscandoEnServidor.value = false;
+		}
+	}
+
 	return {
 		cuentas,
 		contactos,
@@ -518,6 +580,8 @@ export function useAgenda(locale: () => string) {
 		cargando,
 		avisos,
 		sinPermiso,
+		buscandoEnServidor,
+		buscarEnServidor,
 		cargar,
 		refresh,
 		pedirPermisoDeNuevo,

@@ -150,6 +150,14 @@ export interface Contact {
 	categories: string[];
 	related: Relationship[];
 	custom_fields: CustomField[];
+	/**
+	 * Marca efímera: esta tarjeta vino de una búsqueda en el servidor, no del
+	 * almacén. **La pone la ventana** (`use-agenda.ts`), no el programa, para la
+	 * insignia «del servidor» de la lista. Ausente en todo lo que ya está bajado.
+	 * Una recarga del almacén reemplaza la lista y la borra, que es lo esperado:
+	 * los resultados de servidor duran hasta la próxima vuelta.
+	 */
+	from_server?: boolean;
 }
 
 /**

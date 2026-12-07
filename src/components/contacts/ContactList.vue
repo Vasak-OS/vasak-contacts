@@ -28,11 +28,15 @@ const props = defineProps<{
 	countLabel?: string;
 	/** Con la ventana angosta, los nombres largos se parten en vez de cortarse. */
 	wrap?: boolean;
+	/** Mientras una búsqueda en el servidor está en vuelo: deshabilita el botón. */
+	serverSearching?: boolean;
 }>();
 const emit = defineEmits<{
 	select: [contact: Contact];
 	/** Volver a las cuentas, con la ventana angosta. */
 	back: [];
+	/** Buscar en el servidor lo que la búsqueda local no encontró. */
+	searchServer: [];
 }>();
 
 const { t } = useI18n();
@@ -106,7 +110,20 @@ function titleOf(initial: string): string {
       key="no-results"
       size="sm"
       icon=""
-      :title="interpolar(t('lista.sinResultados'), query)" />
+      :title="interpolar(t('lista.sinResultados'), query)">
+      <!-- La salida cuando la agenda bajada no tiene a nadie: buscar en el
+           servidor, para las libretas grandes que no se traen enteras
+           (vasak-contacts#7, punto 3). Aparece sólo acá —sin resultados
+           locales— porque buscar en la red con cada tecla le pega al servidor
+           de más; acá ya se sabe que lo que hay en memoria no alcanzó. -->
+      <ActionButton
+        variant="primary"
+        size="sm"
+        :label="interpolar(t('lista.buscarServidor'), query)"
+        :loading="serverSearching"
+        v-bind="{ 'data-testid': 'search-server' }"
+        @click="emit('searchServer')" />
+    </EmptyState>
     <EmptyState v-else-if="contacts.length === 0" key="empty" size="sm" icon="" :title="t('lista.vacia')" />
 
     <div v-else key="list" class="min-w-0">
@@ -124,12 +141,21 @@ function titleOf(initial: string): string {
               :description="contact.organization || undefined"
               :selected="contact.url === selected?.url"
               @click="emit('select', contact)">
-              <!-- La insignia «sin sincronizar»: sólo si el contacto tiene un
-                   cambio local sin subir o un conflicto. Un punto del color del
-                   tono y el texto corto; el estado entero va en el globo. Al día
-                   no lleva ninguna. -->
-              <template v-if="syncBadge(contact.sync_state)" #trailing>
+              <!-- La insignia de la fila. «Del servidor» para lo que trajo la
+                   búsqueda en el servidor (no está en la agenda bajada); si no,
+                   «sin sincronizar» cuando el contacto tiene un cambio local sin
+                   subir o un conflicto. Lo del servidor llega al día, así que
+                   nunca choca con la de sincronización. Al día y local: ninguna. -->
+              <template v-if="contact.from_server || syncBadge(contact.sync_state)" #trailing>
                 <Badge
+                  v-if="contact.from_server"
+                  tone="info"
+                  variant="soft"
+                  size="sm"
+                  :label="t('lista.delServidor')"
+                  :title="t('lista.delServidor')" />
+                <Badge
+                  v-else-if="syncBadge(contact.sync_state)"
                   :tone="syncBadge(contact.sync_state)!.tone"
                   variant="soft"
                   size="sm"
