@@ -616,3 +616,133 @@ describe('posibles repetidos', () => {
 		expect(duplicateCount.value).toBe(0);
 	});
 });
+
+describe('la búsqueda en el servidor', () => {
+	const SERVER_URL = 'https://x/zoe.vcf';
+	const ZOE = emptyContact({ name: 'Zoe Servidor', sort_key: 'Servidor, Zoe', url: SERVER_URL });
+	const SEARCH = 'buscar_en_servidor';
+
+	/** Las cuentas de siempre y lo que el servidor contesta a cada una. */
+	function answerServer(byAccount: Record<string, ReturnType<typeof emptyContact>[]>, fallos: string[] = []) {
+		answerAccounts({ a1: [ANA] });
+		answerCommand(SEARCH, (args) => ({
+			libretas: [],
+			contactos: byAccount[String(args?.accountId)] ?? [],
+			fallos,
+		}));
+	}
+
+	function searches() {
+		return invokedCommands.filter((c) => c.command === SEARCH);
+	}
+
+	test('lo que contesta el servidor se suma a la agenda con su cuenta y la marca del servidor', async () => {
+		answerServer({ a1: [ZOE] });
+		const { contactos, visibles, consulta, cargar, buscarEnServidor } = agenda();
+		await cargar();
+		consulta.value = 'Zoe';
+
+		await buscarEnServidor();
+
+		const zoe = contactos.value.find((c) => c.name === 'Zoe Servidor');
+		expect(zoe?.from_server).toBe(true);
+		expect(zoe?.account_id).toBe('a1');
+		expect(visibles.value.map((c) => c.name)).toContain('Zoe Servidor');
+		expect(searches()[0]?.args).toEqual({ accountId: 'a1', query: 'Zoe' });
+	});
+
+	test('no dobla al contacto que el almacén ya bajó (el servidor lo da con el href pelado) y suma el que falta', async () => {
+		const BARE_ANA_URL = 'https://x/ana.vcf';
+		answerCommand('listar_cuentas', () => ACCOUNTS);
+		answerCommand('contactos_de_la_cuenta', (args) => ({
+			libretas: [],
+			contactos: args?.accountId === 'a1' ? [ANA] : [],
+			fallos: [],
+		}));
+		answerCommand(SEARCH, (args) => ({
+			libretas: [],
+			contactos: args?.accountId === 'a1' ? [{ ...ANA, url: BARE_ANA_URL }, ZOE] : [],
+			fallos: [],
+		}));
+		const { contactos, consulta, cargar, buscarEnServidor } = agenda();
+		await cargar();
+		consulta.value = 'a';
+
+		await buscarEnServidor();
+
+		const anas = contactos.value.filter((c) => c.name === 'Ana Pérez');
+		expect(anas).toHaveLength(1);
+		expect(anas[0]?.url).toBe(ANA.url);
+		expect(anas[0]?.from_server).toBeUndefined();
+		const zoes = contactos.value.filter((c) => c.name === 'Zoe Servidor');
+		expect(zoes).toHaveLength(1);
+		expect(zoes[0]?.url).toBe(SERVER_URL);
+		expect(zoes[0]?.from_server).toBe(true);
+	});
+
+	test('los fallos del servidor y la cuenta que lanza llegan a los avisos sin cortar a las demás', async () => {
+		answerAccounts({ a1: [ANA] });
+		answerCommand(SEARCH, (args) => {
+			if (args?.accountId === 'a1') throw new Error('sin red');
+			return { libretas: [], contactos: [ZOE], fallos: ['libreta rota'] };
+		});
+		const { contactos, avisos, consulta, cargar, buscarEnServidor } = agenda();
+		await cargar();
+		consulta.value = 'Zoe';
+
+		await buscarEnServidor();
+
+		expect(avisos.value.some((a) => a.startsWith('ana@nube.ejemplo.com:') && a.includes('sin red'))).toBe(true);
+		expect(avisos.value).toContain('libreta rota');
+		expect(contactos.value.map((c) => c.name)).toContain('Zoe Servidor');
+	});
+
+	test('sin nada que buscar no le pega al servidor', async () => {
+		answerServer({ a1: [ZOE] });
+		const { consulta, cargar, buscarEnServidor } = agenda();
+		await cargar();
+
+		for (const vacia of ['', '   ']) {
+			consulta.value = vacia;
+			await buscarEnServidor();
+		}
+
+		expect(searches()).toHaveLength(0);
+	});
+
+	test('no consulta la cuenta que hay que reconectar', async () => {
+		answerCommand('listar_cuentas', () => [
+			{ id: 'a1', nombre: 'ana', necesita_reconectarse: false },
+			{ id: 'a2', nombre: 'bruno', necesita_reconectarse: true },
+		]);
+		answerCommand('contactos_de_la_cuenta', () => ({ libretas: [], contactos: [], fallos: [] }));
+		answerCommand(SEARCH, () => ({ libretas: [], contactos: [], fallos: [] }));
+		const { consulta, cargar, buscarEnServidor } = agenda();
+		await cargar();
+		consulta.value = 'Zoe';
+
+		await buscarEnServidor();
+
+		expect(searches().map((c) => c.args?.accountId)).toEqual(['a1']);
+	});
+
+	test('la vista ofrece buscar en el servidor cuando no hay resultados locales y muestra lo que vuelve', async () => {
+		answerServer({ a1: [ZOE] });
+		mounted = mount(AddressBookView, {
+			attachTo: document.body.appendChild(document.createElement('div')),
+		});
+		await flushPromises();
+		await mounted.find('input[type="search"], input').setValue('Zoe');
+		await flushPromises();
+
+		const boton = mounted.find('[data-testid="search-server"]');
+		expect(boton.exists()).toBe(true);
+		await boton.trigger('click');
+		await flushPromises();
+
+		expect(searches()).toHaveLength(ACCOUNTS.length);
+		expect(mounted.text()).toContain('Zoe Servidor');
+		// La fila del contacto del servidor lleva la insignia (t() devuelve la clave).
+		expect(mounted.text()).toContain('lista.delServidor');
+	});
+});

@@ -38,6 +38,8 @@ const {
 	cargando,
 	avisos,
 	sinPermiso,
+	buscandoEnServidor,
+	buscarEnServidor,
 	cargar,
 	refresh,
 	pedirPermisoDeNuevo,
@@ -511,9 +513,11 @@ onMounted(cargar);
         :loading="cargando"
         :count-label="narrow ? countLabel : ''"
         :wrap="narrow"
+        :server-searching="buscandoEnServidor"
         v-bind="{ 'data-pane': 'list' }"
         :class="paneClass('list', pane)"
         @select="select"
+        @search-server="buscarEnServidor"
         @back="go('accounts')" />
       <ContactDetail
         :contact="elegido"

@@ -17,6 +17,8 @@ lista:
   buscar: Search
   vacia: Nobody in this address book
   sinResultados: "Nobody matches “{0}”"
+  buscarServidor: "Search “{0}” on the server"
+  delServidor: from server
   sinNombre: (no name)
   otros: Other
   cuantosOne: "{0} contact"

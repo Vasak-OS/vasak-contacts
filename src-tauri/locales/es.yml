@@ -27,6 +27,10 @@ lista:
   vacia: No hay nadie en esta libreta
   # `t()` no interpola: el marcador se reemplaza a mano. Ver el README.
   sinResultados: "No hay nadie que coincida con «{0}»"
+  # El botón para buscar en el servidor cuando la agenda bajada no alcanza.
+  buscarServidor: "Buscar «{0}» en el servidor"
+  # La insignia de una tarjeta que trajo la búsqueda en el servidor.
+  delServidor: del servidor
   sinNombre: (sin nombre)
   # Para el grupo de los que no empiezan con una letra.
   otros: Otros
