@@ -102,32 +102,51 @@ async function startCamera(my: number) {
 		cameraError.value = t('scan.noCamera');
 		return;
 	}
+	let media: MediaStream;
 	try {
-		const media = await navigator.mediaDevices.getUserMedia({
+		media = await navigator.mediaDevices.getUserMedia({
 			video: { facingMode: 'environment' },
 		});
-		// Se cerró el diálogo mientras pedíamos la cámara: soltar lo recién
-		// adquirido y no tocar la vista.
-		if (my !== session) {
-			for (const track of media.getTracks()) {
-				track.stop();
-			}
-			return;
-		}
-		stream = media;
-		if (video.value) {
-			video.value.srcObject = stream;
-			await video.value.play();
-		}
-		if (my !== session) {
-			stopCamera();
-			return;
-		}
-		timer = window.setInterval(tick, 350);
 	} catch {
 		if (my === session) {
 			cameraError.value = t('scan.noCamera');
 		}
+		return;
+	}
+	// Se cerró, reabrió o desmontó mientras pedíamos la cámara: soltar SÓLO lo que
+	// adquirió esta llamada, sin tocar el estado de la sesión actual.
+	if (my !== session) {
+		stopTracks(media);
+		return;
+	}
+	stream = media;
+	if (video.value) {
+		video.value.srcObject = stream;
+		try {
+			await video.value.play();
+		} catch {
+			// play() puede fallar si el stream ya se soltó; no es un error a mostrar.
+		}
+	}
+	if (my !== session) {
+		// La sesión cambió durante play(): soltar sólo este stream, y limpiar el
+		// estado nada más si todavía apunta acá (una reapertura ya puso el suyo).
+		stopTracks(media);
+		if (stream === media) {
+			stream = null;
+			if (video.value) {
+				video.value.srcObject = null;
+			}
+		}
+		return;
+	}
+	timer = window.setInterval(tick, 350);
+}
+
+/** Corta las pistas de un stream puntual, sin tocar el estado de la sesión. */
+function stopTracks(media: MediaStream | null) {
+	for (const track of media?.getTracks() ?? []) {
+		track.stop();
 	}
 }
 
@@ -137,9 +156,7 @@ function stopCamera() {
 		clearInterval(timer);
 		timer = undefined;
 	}
-	for (const track of stream?.getTracks() ?? []) {
-		track.stop();
-	}
+	stopTracks(stream);
 	stream = null;
 	if (video.value) {
 		video.value.srcObject = null;
@@ -147,6 +164,9 @@ function stopCamera() {
 }
 
 function finish(contact: Contact) {
+	// Cierra la sesión ya: si un segundo decodificado termina antes de que el
+	// observador procese el cierre, no vuelve a emitir `scanned`.
+	session++;
 	stopCamera();
 	emit('scanned', contact);
 	emit('update:open', false);
@@ -201,7 +221,12 @@ watch(
 	{ flush: 'post' }
 );
 
-onBeforeUnmount(stopCamera);
+onBeforeUnmount(() => {
+	// Invalidar la sesión: un getUserMedia que termine tras el desmontaje no debe
+	// dejar la cámara activa ni instalar el timer.
+	session++;
+	stopCamera();
+});
 </script>
 
 <template>
