@@ -234,6 +234,21 @@ qr:
   empty: Tick at least one detail to generate the code.
   tooLong: What is ticked does not fit in a code that can be scanned. Remove some detail.
   error: The code could not be generated.
+# Read a contact from a QR code, with the camera or from an image (vasak-contacts#10).
+scan:
+  show: Scan a QR code
+  title: Scan a QR code
+  explain: Point the camera at the code, or choose an image with one. What it reads opens for review before saving.
+  cameraAlt: Camera view
+  fromImage: Choose image
+  close: Close
+  # The camera could not be opened; an image can still be chosen.
+  noCamera: The camera could not be opened. Try choosing an image with the code.
+  # Error markers the program returns when reading an image.
+  badImage: That image could not be read. Try another.
+  noCode: No code was found in the image. Move the code closer or try another.
+  notACard: The code is not a contact card.
+  error: The code could not be read.
 ownCard:
   title: Your card
   looking: Looking for your card on the server…

@@ -1,6 +1,6 @@
 [package]
 name = "vasak-contacts"
-version = "0.31.0"
+version = "0.32.0"
 description = "Los contactos de VasakOS"
 authors = ["Vasak Group", "Joaquin (Pato) Decima"]
 edition = "2021"
@@ -70,6 +70,8 @@ url = "2"
 # omisión: `image` traería un codificador de PNG que no se usa, y alcanza con el
 # SVG. Es Rust puro, así que no suma ninguna biblioteca compartida al paquete.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rqrr = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 # Sólo para el test que valida los catálogos de idioma: el plugin los parsea en
