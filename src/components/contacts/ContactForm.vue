@@ -106,11 +106,9 @@ watch(
 		if (!open) {
 			return;
 		}
-		const base = props.contact
-			? formFromContact(props.contact)
-			: props.prefill
-				? formFromContact(props.prefill)
-				: emptyForm();
+		// Editar precarga del contacto; escanear, del prefill; alta en blanco.
+		const source = props.contact ?? props.prefill;
+		const base = source ? formFromContact(source) : emptyForm();
 		form.fullName = base.fullName;
 		form.organization = base.organization;
 		form.note = base.note;

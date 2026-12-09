@@ -231,9 +231,9 @@ onBeforeUnmount(stopCamera);
               :aria-label="t('scan.cameraAlt')"
               data-testid="scan-video" />
           </div>
-          <p v-else class="text-body-s text-tx-muted" role="status" data-testid="scan-camera-error">
+          <output v-else class="text-body-s text-tx-muted" data-testid="scan-camera-error">
             {{ cameraError }}
-          </p>
+          </output>
 
           <canvas ref="canvas" class="hidden" />
 
