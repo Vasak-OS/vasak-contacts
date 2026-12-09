@@ -117,7 +117,15 @@ watch(
 		form.emails = base.emails;
 		form.phones = base.phones;
 		form.addresses = base.addresses;
-		form.related = base.related;
+		// Al editar, las relaciones quedan vacías (no llegan del lado de lectura);
+		// al precargar desde un escaneo sí vienen, así que se mapean las que traen
+		// nombre a la forma conservadora del formulario (`{ label, value }`).
+		form.related =
+			props.prefill && !props.contact
+				? props.prefill.related
+						.filter((relation) => relation.name)
+						.map((relation) => ({ label: relation.kind, value: relation.name }))
+				: base.related;
 		// Al crear, se preselecciona la primera libreta (si hay una sola, queda
 		// resuelta sin que la persona elija).
 		targetKey.value = props.contact ? '' : (props.addressBooks[0]?.key ?? '');

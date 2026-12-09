@@ -82,7 +82,11 @@ fn scan_contact(bytes: &[u8]) -> Result<Contact, String> {
 /// pasa un archivo que la persona eligió o un cuadro de la cámara; devuelve el
 /// contacto para que la persona lo revise antes de guardarlo —nunca lo guarda
 /// sola— o una marca si no se pudo leer.
-#[tauri::command]
+///
+/// `async`: decodificar la imagen y buscar el QR es pesado y la cámara lo llama
+/// en cada cuadro; que Tauri lo corra fuera del hilo principal para no trabar la
+/// ventana. El cuerpo sigue siendo sincrónico.
+#[tauri::command(async)]
 pub fn scan_vcard_qr(bytes: Vec<u8>) -> Result<Contact, String> {
     scan_contact(&bytes)
 }

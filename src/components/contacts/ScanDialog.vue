@@ -39,6 +39,15 @@ let stream: MediaStream | null = null;
 let timer: number | undefined;
 /** Un cuadro a la vez: no se manda el siguiente hasta que el programa contesta. */
 let busy = false;
+/** Tope del backend (scan.rs `MAX_IMAGE_BYTES`): rechazar antes de leer el archivo. */
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+/**
+ * Marca de la sesión de escaneo. Sube cada vez que el diálogo abre o cierra; un
+ * resultado que llega tarde —la cámara recién pedida, un decodificado— de una
+ * sesión ya cerrada se descarta, en vez de arrancar la cámara o emitir una
+ * tarjeta después del cierre.
+ */
+let session = 0;
 
 /**
  * Los bytes JPEG del cuadro actual del video, o `null` si todavía no hay imagen.
@@ -67,10 +76,16 @@ async function tick() {
 		return;
 	}
 	busy = true;
+	const my = session;
 	try {
 		const bytes = await frameBytes();
 		if (bytes) {
-			finish(await scanVcardQr(bytes));
+			const contact = await scanVcardQr(bytes);
+			// El diálogo pudo cerrarse mientras decodificábamos: no emitir una
+			// tarjeta de una sesión ya cerrada.
+			if (my === session) {
+				finish(contact);
+			}
 		}
 	} catch {
 		// Cualquier fallo cuadro a cuadro —no había código, no era una tarjeta, un
@@ -81,23 +96,38 @@ async function tick() {
 	}
 }
 
-async function startCamera() {
+async function startCamera(my: number) {
 	cameraError.value = '';
 	if (!navigator.mediaDevices?.getUserMedia) {
 		cameraError.value = t('scan.noCamera');
 		return;
 	}
 	try {
-		stream = await navigator.mediaDevices.getUserMedia({
+		const media = await navigator.mediaDevices.getUserMedia({
 			video: { facingMode: 'environment' },
 		});
+		// Se cerró el diálogo mientras pedíamos la cámara: soltar lo recién
+		// adquirido y no tocar la vista.
+		if (my !== session) {
+			for (const track of media.getTracks()) {
+				track.stop();
+			}
+			return;
+		}
+		stream = media;
 		if (video.value) {
 			video.value.srcObject = stream;
 			await video.value.play();
 		}
+		if (my !== session) {
+			stopCamera();
+			return;
+		}
 		timer = window.setInterval(tick, 350);
 	} catch {
-		cameraError.value = t('scan.noCamera');
+		if (my === session) {
+			cameraError.value = t('scan.noCamera');
+		}
 	}
 }
 
@@ -133,22 +163,37 @@ async function onFile(event: Event) {
 		return;
 	}
 	fileError.value = '';
+	// El backend rechaza arriba de 12 MiB; cortar acá evita leer y serializar un
+	// archivo enorme para nada.
+	if (file.size > MAX_IMAGE_BYTES) {
+		fileError.value = t('scan.badImage');
+		return;
+	}
+	const my = session;
 	try {
 		const bytes = new Uint8Array(await file.arrayBuffer());
-		finish(await scanVcardQr(bytes));
+		const contact = await scanVcardQr(bytes);
+		if (my === session) {
+			finish(contact);
+		}
 	} catch (error) {
-		fileError.value = t(scanErrorKey(error));
+		if (my === session) {
+			fileError.value = t(scanErrorKey(error));
+		}
 	}
 }
 
 watch(
 	() => props.open,
 	(open) => {
+		// Cada apertura o cierre invalida la sesión anterior: lo que esté en vuelo
+		// (getUserMedia, un decodificado) ya no es de la sesión actual.
+		session++;
 		fileError.value = '';
 		if (open) {
 			// `flush: 'post'`: el `<video>` recién existe cuando el diálogo se
 			// dibujó, así que esto corre después del render y no antes.
-			startCamera();
+			void startCamera(session);
 		} else {
 			stopCamera();
 		}
@@ -213,6 +258,7 @@ onBeforeUnmount(stopCamera);
           type="file"
           accept="image/png,image/jpeg"
           class="hidden"
+          :aria-label="t('scan.fromImage')"
           data-testid="scan-file"
           @change="onFile" />
       </DialogFooter>

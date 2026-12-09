@@ -206,4 +206,28 @@ describe('las direcciones del formulario', () => {
 		]);
 		wrapper.unmount();
 	});
+
+	test('al precargar desde un escaneo, las relaciones con nombre pasan al formulario', async () => {
+		const prefill = emptyContact({
+			name: 'Ana Pérez',
+			related: [
+				{ kind: 'spouse', name: 'Ana', target_uid: '' },
+				{ kind: 'manager', name: '', target_uid: 'uid-9' },
+			],
+		});
+		const wrapper = form({ prefill });
+		await wrapper.vm.$nextTick();
+
+		const values = wrapper
+			.findAllComponents(TextInput)
+			.map((i) => i.props('modelValue'));
+		expect(values).toContain('Ana');
+		// Sólo la relación con nombre: la que trae únicamente `target_uid` no se mapea.
+		const kinds = wrapper
+			.findAllComponents(SelectField)
+			.map((s) => (s.vm.$props as { modelValue?: unknown }).modelValue);
+		expect(kinds.filter((k) => k === 'spouse')).toHaveLength(1);
+		expect(kinds).not.toContain('manager');
+		wrapper.unmount();
+	});
 });
