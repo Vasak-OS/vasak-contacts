@@ -255,6 +255,21 @@ qr:
   empty: Marcá al menos un dato para generar el código.
   tooLong: Lo marcado no entra en un código que se pueda escanear. Sacá algún dato.
   error: No se pudo generar el código.
+# Leer un contacto de un código QR, con la cámara o de una imagen (vasak-contacts#10).
+scan:
+  show: Escanear un código QR
+  title: Escanear un código QR
+  explain: Apuntá la cámara al código, o elegí una imagen que lo tenga. Lo que lea se abre para revisar antes de guardar.
+  cameraAlt: Vista de la cámara
+  fromImage: Elegir imagen
+  close: Cerrar
+  # No se pudo abrir la cámara; igual se puede elegir una imagen.
+  noCamera: No se pudo abrir la cámara. Probá eligiendo una imagen con el código.
+  # Marcas de error que devuelve el programa al leer una imagen.
+  badImage: Esa imagen no se pudo leer. Probá con otra.
+  noCode: No se encontró ningún código en la imagen. Acercá más el código o probá con otra.
+  notACard: El código no es una tarjeta de contacto.
+  error: No se pudo leer el código.
 ownCard:
   title: Tu tarjeta
   looking: Buscando tu tarjeta en el servidor…

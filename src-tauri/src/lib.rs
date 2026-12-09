@@ -10,6 +10,7 @@ mod dav;
 mod locales;
 mod photos;
 mod qr;
+mod scan;
 mod store;
 #[cfg(test)]
 mod test_bus;
@@ -57,6 +58,7 @@ pub fn run() {
             commands::resolve_contact_conflict,
             photos::contact_photo,
             qr::generate_vcard_qr,
+            scan::scan_vcard_qr,
             commands::own_card_address,
             commands::buscar_en_servidor,
             commands::exportar_csv,

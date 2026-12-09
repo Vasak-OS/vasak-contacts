@@ -29,6 +29,13 @@ const props = defineProps<{
 	open: boolean;
 	/** El contacto a editar, o `null` para crear uno nuevo. */
 	contact: Contact | null;
+	/**
+	 * Un contacto con el que precargar el formulario al **crear** —el que se
+	 * leyó de un código QR (vasak-contacts#10)—. Se ignora si `contact` no es
+	 * `null`: editar manda. La persona lo revisa y elige la libreta antes de
+	 * guardar; se guarda como nuevo, no se edita nada que ya exista.
+	 */
+	prefill?: Contact | null;
 	/** Las libretas donde se puede crear, para elegir una al crear. */
 	addressBooks: AddressBook[];
 	/** Mientras se guarda: los botones se desactivan y el primario gira. */
@@ -99,7 +106,11 @@ watch(
 		if (!open) {
 			return;
 		}
-		const base = props.contact ? formFromContact(props.contact) : emptyForm();
+		const base = props.contact
+			? formFromContact(props.contact)
+			: props.prefill
+				? formFromContact(props.prefill)
+				: emptyForm();
 		form.fullName = base.fullName;
 		form.organization = base.organization;
 		form.note = base.note;

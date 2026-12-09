@@ -18,6 +18,7 @@ import ContactForm from '@/components/contacts/ContactForm.vue';
 import ContactList from '@/components/contacts/ContactList.vue';
 import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
+import ScanDialog from '@/components/contacts/ScanDialog.vue';
 import { useAgenda } from '@/composables/use-agenda';
 import { useNarrowRow } from '@/composables/use-narrow-row';
 import { useOwnCard } from '@/composables/use-own-card';
@@ -125,6 +126,26 @@ const editing = ref<Contact | null>(null);
 const saving = ref(false);
 const formError = ref('');
 
+/**
+ * Leer un contacto de un código QR (vasak-contacts#10). El lector escanea con la
+ * cámara o lee una imagen elegida; `scanPrefill` es la tarjeta que trajo, con la
+ * que se abre el formulario para revisar y guardar como nueva.
+ */
+const scanOpen = ref(false);
+const scanPrefill = ref<Contact | null>(null);
+
+function openScan() {
+	scanOpen.value = true;
+}
+
+/** Con la tarjeta leída, se abre el formulario de crear, precargado con ella. */
+function onScanned(contact: Contact) {
+	editing.value = null;
+	scanPrefill.value = contact;
+	formError.value = '';
+	formOpen.value = true;
+}
+
 /** El error de borrar, cuando no se pudo; se muestra como un aviso y se cierra. */
 const actionNotice = ref('');
 
@@ -147,6 +168,7 @@ function writeErrorText(error: string): string {
 
 function openNew() {
 	editing.value = null;
+	scanPrefill.value = null;
 	formError.value = '';
 	formOpen.value = true;
 }
@@ -408,6 +430,17 @@ onMounted(cargar);
         :title="t('qr.mine')"
         v-bind="{ 'data-testid': 'my-qr' }"
         @click="showMyQr()" />
+      <!-- Escanear un código QR de contacto con la cámara o desde una imagen
+           (vasak-contacts#10). Sólo si hay una libreta donde poner lo leído. -->
+      <ActionButton
+        v-if="!sinPermiso && addressBooks.length > 0"
+        variant="ghost"
+        label=""
+        icon="camera-web"
+        :icon-alt="t('scan.show')"
+        :title="t('scan.show')"
+        v-bind="{ 'data-testid': 'scan-qr' }"
+        @click="openScan()" />
       <!-- `ghost`, como los tres botones de la ventana que tiene al lado: los
            cuatro son controles de la barra y se leen como un grupo. -->
       <ActionButton
@@ -559,10 +592,15 @@ onMounted(cargar);
     <ContactForm
       v-model:open="formOpen"
       :contact="editing"
+      :prefill="scanPrefill"
       :address-books="addressBooks"
       :saving="saving"
       :error="formError"
       @submit="submitForm" />
+
+    <!-- El lector de código QR: cámara o imagen. Lo que lee abre el formulario
+         de crear, precargado, para revisar antes de guardar. -->
+    <ScanDialog v-model:open="scanOpen" @scanned="onScanned" />
 
     <!-- El código QR de una tarjeta, con las casillas de qué va. Flota dentro de
          la ventana, así que es opaco (lo pone `DialogContent`). -->
