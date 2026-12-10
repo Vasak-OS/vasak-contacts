@@ -1,7 +1,7 @@
 {
   "name": "vasak-contacts",
   "private": true,
-  "version": "0.32.1",
+  "version": "0.32.2",
   "type": "module",
   "scripts": {
     "dev": "bunx --bun vite",
@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-shell": "^2.6.0",
     "@vasakgroup/plugin-config-manager": "^2.13.1",
@@ -24,14 +24,14 @@
     "@vasakgroup/plugin-vsk-journal": "^2.0.2",
     "@vasakgroup/plugin-vsk-store": "^0.4.1",
     "@vasakgroup/tauri-plugin-i18n": "^2.3.2",
-    "@vasakgroup/vue-libvasak": "^2.24.0",
+    "@vasakgroup/vue-libvasak": "^2.24.1",
     "pinia": "^3.0.4",
     "vue": "^3.5.47"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@happy-dom/global-registrator": "^21.0.4",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "~2.12.6",
     "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
     "@vitejs/plugin-vue": "^6.1.1",
@@ -49,7 +49,11 @@
       "reqwest (crate de Rust)": "Se queda en 0.12, la misma que usa el servicio vasak-accounts (oauth2 5 todavía pide ^0.12), y en 0.13 el TLS de rustls pasa a aws-lc-rs, que se compila en C. Se saca cuando vasak-accounts suba a 0.13.",
       "gtk (crate de Rust)": "Va atado a la 0.18 que usan tauri y webkit2gtk: otra versión metería una segunda copia de los enlaces a GTK. Se saca cuando tauri suba de gtk-rs.",
       "sha2 (crate de Rust)": "Se queda en la 0.10, la que ya trae tauri: la 0.11 metería una segunda copia, y para el nombre de un archivo de caché no cambia nada. Se saca cuando tauri suba a sha2 0.11.",
-      "zbus (crate de Rust)": "Se queda en la 5: tauri-plugin-vsk-store 0.4 expone tipos de zbus 5 en su API (`call_json` pide `DynamicType`), y una zbus 6 propia no encajaría con ellos. Se saca cuando el plugin suba a zbus 6."
+      "zbus (crate de Rust)": "Se queda en la 5: tauri-plugin-vsk-store 0.4 expone tipos de zbus 5 en su API (`call_json` pide `DynamicType`), y una zbus 6 propia no encajaría con ellos. Se saca cuando el plugin suba a zbus 6.",
+      "@tauri-apps/api y @tauri-apps/cli": "Fijados a la 2.12 (api ~2.12.5, cli ~2.12.6) porque el crate tauri no pasa de esa minor y el CLI corta tauri build si las versiones no coinciden. Se saca cuando los plugins y tauri-build sean compatibles con la minor siguiente."
     }
+  },
+  "overrides": {
+    "@tauri-apps/api": "~2.12.5"
   }
 }
