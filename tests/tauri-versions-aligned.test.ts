@@ -27,15 +27,20 @@ export function minor(version: string): string {
 	return `${major}.${mnr}`;
 }
 
+/** Escapa los metacaracteres de regex de un literal, la barra invertida incluida. */
+export function escapeRegExp(literal: string): string {
+	return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /** Versión resuelta de un paquete npm en `bun.lock`. */
 export function resolvedNpmVersion(lock: string, name: string): string | undefined {
-	const escaped = name.replace(/[/@]/g, (c) => `\\${c}`);
+	const escaped = escapeRegExp(name);
 	return lock.match(new RegExp(`"${escaped}": \\["${escaped}@([^"]+)"`))?.[1];
 }
 
 /** Versión de un crate en `Cargo.lock`. */
 export function resolvedCrateVersion(lock: string, name: string): string | undefined {
-	const escaped = name.replace(/[-]/g, '\\-');
+	const escaped = escapeRegExp(name);
 	return lock.match(new RegExp(`\\[\\[package\\]\\]\\nname = "${escaped}"\\nversion = "([^"]+)"`))?.[1];
 }
 
