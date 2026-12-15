@@ -166,6 +166,11 @@ fn read_csv_file(ruta: &str) -> Result<String, String> {
         return Err(IMPORT_FILE_TOO_LARGE.to_string());
     }
     let bytes = std::fs::read(ruta).map_err(|e| format!("no se pudo leer el archivo: {e}"))?;
+    // Si el archivo creció entre el metadato y la lectura, manda el tamaño real:
+    // se rechaza igual que el `.vcf`, que lo vuelve a mirar en `contacts_from_vcf`.
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(IMPORT_FILE_TOO_LARGE.to_string());
+    }
     Ok(decode_csv(&bytes))
 }
 
@@ -450,6 +455,30 @@ mod tests {
 
         let inexistente = dir.join("no-esta.csv");
         assert!(read_csv_file(inexistente.to_str().unwrap()).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_csv_file_acepta_el_archivo_justo_en_el_tope_y_rechaza_uno_byte_mas() {
+        let dir =
+            std::env::temp_dir().join(format!("vasak-import-csv-tope-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut justo = b"Name\n".to_vec();
+        justo.resize(MAX_IMPORT_BYTES as usize, b'a');
+        let ruta_justo = dir.join("justo.csv");
+        std::fs::write(&ruta_justo, &justo).unwrap();
+        assert!(read_csv_file(ruta_justo.to_str().unwrap()).is_ok());
+
+        let mut pasado = justo.clone();
+        pasado.push(b'a');
+        let ruta_pasado = dir.join("pasado.csv");
+        std::fs::write(&ruta_pasado, &pasado).unwrap();
+        assert_eq!(
+            read_csv_file(ruta_pasado.to_str().unwrap()),
+            Err(IMPORT_FILE_TOO_LARGE.to_string())
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -53,6 +53,16 @@ export const FIELD_KEYS: FieldKey[] = [
 ];
 
 /**
+ * El tope de filas de datos de un CSV, en paralelo al tope de tarjetas del `.vcf`
+ * (`MAX_IMPORT_CARDS` en `import.rs`). Un CSV de pocos megabytes puede traer
+ * cientos de miles de filas —un `Name` y dos millones de `A` entran en 4 MB—, y
+ * la vista previa dibuja una fila con su casilla por cada una: más que esto no es
+ * una lista que alguien pueda revisar y agota la memoria de la ventana antes de
+ * que la persona pueda achicar la selección. Se rechaza antes de armar la previa.
+ */
+export const MAX_IMPORT_ROWS = 10_000;
+
+/**
  * Parsea un CSV a filas de celdas, según RFC 4180.
  *
  * Entrecomillado doble: una celda puede ir entre comillas y traer comas, saltos
@@ -181,7 +191,13 @@ export function detectField(header: string): FieldKey {
 	if (/\b(family name|last name|surname)\b/.test(value)) return 'lastName';
 	if (/^(name|display name|full name|formatted name)$/.test(value)) return 'name';
 
-	if (/\b(organization|company)\b/.test(value) && !/type|label|department|yomi/.test(value)) {
+	// Organización: sólo el nombre. Google exporta además «Organization 1 - Title»,
+	// «- Department», «- Symbol», «- Location», «- Job Description»: metadatos de la
+	// organización que no son su nombre y no deben entrar como tal.
+	if (
+		/\b(organization|company)\b/.test(value) &&
+		!/type|label|department|yomi|title|symbol|location|job/.test(value)
+	) {
 		return 'organization';
 	}
 	if (/^notes?$/.test(value)) return 'note';
@@ -195,6 +211,23 @@ export function detectMapping(headers: string[]): FieldKey[] {
 }
 
 /**
+ * Cuántos ceros, como mucho, se generan al expandir una notación científica.
+ *
+ * Un teléfono real no pasa de unos veinte dígitos. Un exponente disparatado
+ * (`1E1000000000`, o uno tan largo que `Number` lo vuelve `Infinity`) pediría
+ * miles de millones de ceros y `String.repeat` tiraría `RangeError` —y encima
+ * fuera del try/catch de la lectura, en el watcher de la vista previa—. Si la
+ * expansión no cabe en un teléfono, no se expande: se deja el valor como vino.
+ */
+const MAX_PHONE_ZEROS = 40;
+
+/** Saca el `.0…` de cola que una planilla le pega a un entero (`1234.0` → `1234`). */
+function stripTrailingZeroDecimal(value: string): string {
+	const match = /^([+-]?\d+)\.0+$/.exec(value);
+	return match ? match[1] : value;
+}
+
+/**
  * Arregla un teléfono que una planilla trató como número.
  *
  * Excel y Google Sheets, si una celda «parece» un número, la guardan como
@@ -205,9 +238,11 @@ export function detectMapping(headers: string[]): FieldKey[] {
  *
  * - La notación científica se expande al número entero completo, con cuidado de
  *   **no** pasar por `Number`: un teléfono tiene más de quince dígitos y `Number`
- *   los redondea, cambiando el final del número.
- * - El `.0` (y `.00…`) de cola se saca: es la parte decimal que la planilla
- *   agregó, no del teléfono.
+ *   los redondea, cambiando el final del número. Una expansión absurda (ver
+ *   `MAX_PHONE_ZEROS`) no se intenta: se devuelve el valor tal cual.
+ * - El `.0` (y `.00…`) de cola se saca —también el que deja la expansión
+ *   (`1.15E+9` → `1155551234.0` → `1155551234`)—: es la parte decimal que la
+ *   planilla agregó, no del teléfono.
  * - Un teléfono que ya está bien —con `+`, espacios, guiones o paréntesis— se
  *   deja tal cual: no se tocan los que la planilla no rompió.
  *
@@ -228,6 +263,11 @@ export function fixPhone(value: string): string {
 		const digits = intPart + fracPart;
 		// Dónde cae la coma decimal en `digits` después de correrla por el exponente.
 		const point = intPart.length + exp;
+		// Cuántos ceros habría que generar. Si no cabe en un teléfono, no se expande.
+		const zeros = point >= digits.length ? point - digits.length : point <= 0 ? -point : 0;
+		if (!Number.isFinite(exp) || zeros > MAX_PHONE_ZEROS) {
+			return trimmed;
+		}
 		let out: string;
 		if (point >= digits.length) {
 			// Entero: se completa con ceros. Es el caso de un teléfono.
@@ -237,16 +277,11 @@ export function fixPhone(value: string): string {
 		} else {
 			out = `${digits.slice(0, point)}.${digits.slice(point)}`;
 		}
-		return sign + out;
+		return stripTrailingZeroDecimal(sign + out);
 	}
 
 	// `1155551234.0` → `1155551234`: el `.0…` lo agregó la planilla.
-	const trailingZeroDecimal = /^([+-]?\d+)\.0+$/.exec(trimmed);
-	if (trailingZeroDecimal) {
-		return trailingZeroDecimal[1];
-	}
-
-	return trimmed;
+	return stripTrailingZeroDecimal(trimmed);
 }
 
 /** La celda de la columna `index` de una fila, recortada; vacía si no existe. */
@@ -292,25 +327,83 @@ function nameOf(row: string[], mapping: FieldKey[]): string {
 		.join(' ');
 }
 
-/** La dirección de una fila, o `null` si ninguna de sus partes vino. */
-function addressOf(
-	row: string[],
-	mapping: FieldKey[]
-): ContactFormState['addresses'][number] | null {
-	const address = emptyAddress('');
-	address.street = firstOf(row, mapping, 'addressStreet');
-	address.locality = firstOf(row, mapping, 'addressCity');
-	address.region = firstOf(row, mapping, 'addressRegion');
-	address.postal_code = firstOf(row, mapping, 'addressPostalCode');
-	address.country = firstOf(row, mapping, 'addressCountry');
-	const hasSomething = [
-		address.street,
-		address.locality,
-		address.region,
-		address.postal_code,
-		address.country,
-	].some((part) => part.length > 0);
-	return hasSomething ? address : null;
+/** Las columnas que arman una dirección. */
+const ADDRESS_FIELDS: FieldKey[] = [
+	'addressStreet',
+	'addressCity',
+	'addressRegion',
+	'addressPostalCode',
+	'addressCountry',
+];
+
+/** Pone el valor de un componente de dirección en su campo del `Address`. */
+function setAddressPart(
+	address: ContactFormState['addresses'][number],
+	field: FieldKey,
+	value: string
+): void {
+	switch (field) {
+		case 'addressStreet':
+			address.street = value;
+			break;
+		case 'addressCity':
+			address.locality = value;
+			break;
+		case 'addressRegion':
+			address.region = value;
+			break;
+		case 'addressPostalCode':
+			address.postal_code = value;
+			break;
+		case 'addressCountry':
+			address.country = value;
+			break;
+	}
+}
+
+/**
+ * Las direcciones de una fila, una por grupo de columnas.
+ *
+ * Un CSV de Outlook trae dos bloques de dirección (negocio y casa) y Google
+ * puede traer «Address 1» y «Address 2»: varias columnas caen en el mismo
+ * componente (dos «Street», dos «City»). Tomar el primer no vacío de cada
+ * componente por separado mezclaría la calle de una dirección con la ciudad de
+ * otra. En cambio, cuando un componente se repite empieza un grupo nuevo, así
+ * cada dirección sale coherente, de un solo bloque de origen; nunca se completa
+ * una parte faltante con la de otro grupo. Un grupo sin ninguna parte no se emite.
+ */
+function addressesOf(row: string[], mapping: FieldKey[]): ContactFormState['addresses'] {
+	const addresses: ContactFormState['addresses'] = [];
+	let current = emptyAddress('');
+	let seen = new Set<FieldKey>();
+	let hasSomething = false;
+	const flush = () => {
+		if (hasSomething) {
+			addresses.push(current);
+		}
+		current = emptyAddress('');
+		seen = new Set();
+		hasSomething = false;
+	};
+	for (let i = 0; i < mapping.length; i++) {
+		const field = mapping[i];
+		if (!ADDRESS_FIELDS.includes(field)) {
+			continue;
+		}
+		// El mismo componente otra vez: es otra dirección.
+		if (seen.has(field)) {
+			flush();
+		}
+		seen.add(field);
+		const value = cell(row, i);
+		if (value.length === 0) {
+			continue;
+		}
+		setAddressPart(current, field, value);
+		hasSomething = true;
+	}
+	flush();
+	return addresses;
 }
 
 /**
@@ -336,14 +429,13 @@ export function rowsToFormStates(rows: string[][], mapping: FieldKey[]): Contact
 			continue;
 		}
 
-		const address = addressOf(row, mapping);
 		states.push({
 			fullName,
 			organization: firstOf(row, mapping, 'organization'),
 			note: firstOf(row, mapping, 'note'),
 			emails,
 			phones,
-			addresses: address ? [address] : [],
+			addresses: addressesOf(row, mapping),
 			related: [],
 		});
 	}

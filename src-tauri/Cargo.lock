@@ -4947,7 +4947,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-contacts"
-version = "0.34.0"
+version = "0.34.1"
 dependencies = [
  "base64 0.23.1",
  "dirs 7.0.0",

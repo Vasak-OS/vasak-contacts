@@ -7,12 +7,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { ActionButton } from '@vasakgroup/vue-libvasak';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import CsvImportDialog from '@/components/contacts/CsvImportDialog.vue';
 import { buildContactPatch } from '@/tools/contact-patch';
 import {
 	detectField,
 	detectMapping,
 	type FieldKey,
 	fixPhone,
+	MAX_IMPORT_ROWS,
 	parseCsv,
 	rowsToFormStates,
 } from '@/tools/csv-import';
@@ -145,6 +147,33 @@ describe('detectField', () => {
 	});
 });
 
+describe('detectField: metadatos de la organización', () => {
+	for (const encabezado of [
+		'Organization 1 - Title',
+		'Organization 1 - Department',
+		'Organization 1 - Symbol',
+		'Organization 1 - Location',
+		'Organization 1 - Job Description',
+	]) {
+		test(`«${encabezado}» no es el nombre de la organización: se ignora`, () => {
+			expect(detectField(encabezado)).toBe('ignore');
+		});
+	}
+
+	for (const encabezado of ['Organization 1 - Name', 'Organization Name', 'Company']) {
+		test(`«${encabezado}» sigue yendo a la organización`, () => {
+			expect(detectField(encabezado)).toBe('organization');
+		});
+	}
+
+	test('el cargo de una fila no se toma como su organización', () => {
+		const headers = ['Name', 'Organization 1 - Name', 'Organization 1 - Title'];
+		const [estado] = rowsToFormStates([['Ana', '', 'Engineer']], detectMapping(headers));
+
+		expect(estado?.organization).toBe('');
+	});
+});
+
 describe('fixPhone', () => {
 	test('la notación científica se expande al entero completo', () => {
 		expect(fixPhone('5.49115551234E+11')).toBe('549115551234');
@@ -191,6 +220,43 @@ describe('fixPhone', () => {
 	test('vacío o blancos da cadena vacía', () => {
 		expect(fixPhone('')).toBe('');
 		expect(fixPhone('   ')).toBe('');
+	});
+
+	test('un exponente disparatado no tira ni se expande: vuelve el valor tal cual', () => {
+		expect(() => fixPhone('1E1000000000')).not.toThrow();
+		expect(fixPhone('1E1000000000')).toBe('1E1000000000');
+		expect(() => fixPhone('1E-1000000000')).not.toThrow();
+		expect(fixPhone('1E-1000000000')).toBe('1E-1000000000');
+	});
+
+	test('un exponente que Number vuelve Infinity tampoco se expande', () => {
+		const entrada = `1E${'9'.repeat(400)}`;
+
+		expect(Number.isFinite(Number(entrada.slice(1).replace('E', '')))).toBe(false);
+		expect(() => fixPhone(entrada)).not.toThrow();
+		expect(fixPhone(entrada)).toBe(entrada);
+		expect(fixPhone(`1E-${'9'.repeat(400)}`)).toBe(`1E-${'9'.repeat(400)}`);
+	});
+
+	test('el tope de ceros: 40 se expande y 41 no', () => {
+		expect(fixPhone('1E40')).toBe(`1${'0'.repeat(40)}`);
+		expect(fixPhone('1E41')).toBe('1E41');
+	});
+
+	test('un teléfono en notación científica normal sigue expandiéndose', () => {
+		expect(fixPhone('5.491155E+11')).toBe('549115500000');
+	});
+
+	test('el .0 que deja la expansión también se saca', () => {
+		expect(fixPhone('1.1555512340E+9')).toBe('1155551234');
+		expect(fixPhone('1.1555512340E+9')).toBe(fixPhone('1155551234.0'));
+	});
+
+	test('un decimal con dígitos distintos de cero no se corrompe', () => {
+		expect(fixPhone('1.15E+2')).toBe('115');
+		expect(fixPhone('1.155E+2')).toBe('115.5');
+		expect(fixPhone('1.05E+1')).toBe('10.5');
+		expect(fixPhone('12.50')).toBe('12.50');
 	});
 });
 
@@ -337,6 +403,118 @@ describe('rowsToFormStates', () => {
 		expect(parche.phones).toEqual([{ value: '549115551234' }]);
 		expect(parche.addresses).toEqual([expect.objectContaining({ city: 'Rosario' })]);
 		expect(parche.related).toBeNull();
+	});
+});
+
+describe('rowsToFormStates: direcciones por grupo de columnas', () => {
+	const doble: FieldKey[] = ['name', 'addressStreet', 'addressCity', 'addressStreet', 'addressCity'];
+
+	test('un bloque sin calle y otro completo dan dos direcciones, sin mezclar', () => {
+		const [estado] = rowsToFormStates([['Ana', '', 'Worktown', 'Home Rd', 'Hometown']], doble);
+
+		expect(estado?.addresses).toHaveLength(2);
+		expect(estado?.addresses[0]).toMatchObject({ street: '', locality: 'Worktown' });
+		expect(estado?.addresses[1]).toMatchObject({ street: 'Home Rd', locality: 'Hometown' });
+		expect(
+			estado?.addresses.some((a) => a.street === 'Home Rd' && a.locality === 'Worktown')
+		).toBe(false);
+	});
+
+	test('dos bloques completos dan dos direcciones coherentes', () => {
+		const [estado] = rowsToFormStates([['Ana', 'Work St', 'Worktown', 'Home Rd', 'Hometown']], doble);
+
+		expect(estado?.addresses.map((a) => [a.street, a.locality])).toEqual([
+			['Work St', 'Worktown'],
+			['Home Rd', 'Hometown'],
+		]);
+	});
+
+	test('un solo bloque sigue dando una sola dirección', () => {
+		const [estado] = rowsToFormStates(
+			[['Ana', 'Calle 1', 'Rosario']],
+			['name', 'addressStreet', 'addressCity']
+		);
+
+		expect(estado?.addresses).toHaveLength(1);
+		expect(estado?.addresses[0]).toMatchObject({ street: 'Calle 1', locality: 'Rosario' });
+	});
+
+	test('una fila sin ninguna parte de dirección da la lista vacía', () => {
+		const [estado] = rowsToFormStates([['Ana', '', '', '', '']], doble);
+
+		expect(estado?.addresses).toEqual([]);
+	});
+
+	test('un grupo vacío intercalado no emite una dirección fantasma', () => {
+		const tres: FieldKey[] = [
+			'name',
+			'addressStreet',
+			'addressCity',
+			'addressStreet',
+			'addressCity',
+			'addressStreet',
+			'addressCity',
+		];
+		const [estado] = rowsToFormStates(
+			[['Ana', 'A St', 'A City', '', '', 'C St', 'C City']],
+			tres
+		);
+
+		expect(estado?.addresses.map((a) => a.street)).toEqual(['A St', 'C St']);
+	});
+});
+
+describe('CsvImportDialog: tope de filas', () => {
+	let mounted: VueWrapper | null = null;
+
+	afterEach(() => {
+		mounted?.unmount();
+		mounted = null;
+		olvidarTodo();
+		document.body.innerHTML = '';
+	});
+
+	const libreta = {
+		accountId: 'a1',
+		accountName: 'ana@nube.ejemplo.com',
+		id: 'b1',
+		name: 'Personal',
+		key: 'store:a1:/libreta',
+	};
+
+	/** Un CSV de una sola columna con `n` filas de datos. */
+	const csvConFilas = (n: number) => `Name\n${'A\n'.repeat(n)}`;
+
+	async function elegir(texto: string) {
+		answerCommand('plugin:dialog|open', () => '/home/a/contactos.csv');
+		answerCommand('read_csv', () => texto);
+		mounted = mount(CsvImportDialog, {
+			props: { open: true, addressBooks: [libreta] },
+			attachTo: document.body.appendChild(document.createElement('div')),
+		});
+		await flushPromises();
+		(document.querySelector('[data-testid="csv-choose"]') as HTMLElement).click();
+		await flushPromises();
+	}
+
+	test('el tope se exporta y vale 10 000', () => {
+		expect(MAX_IMPORT_ROWS).toBe(10_000);
+	});
+
+	test('un CSV con una fila de más se rechaza y no pasa a la vista previa', async () => {
+		await elegir(csvConFilas(MAX_IMPORT_ROWS + 1));
+
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain('importar.demasiados');
+		expect(document.querySelector('[data-testid="csv-choose"]')).not.toBeNull();
+		expect(document.querySelector('[data-testid="csv-confirm"]')).toBeNull();
+	});
+
+	test('un CSV con justo el tope de filas sí entra a la vista previa', async () => {
+		await elegir(csvConFilas(MAX_IMPORT_ROWS));
+
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+		expect(document.querySelector('[data-testid="csv-choose"]')).toBeNull();
+		expect(document.querySelector('[data-testid="csv-confirm"]')).not.toBeNull();
 	});
 });
 
