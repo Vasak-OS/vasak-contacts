@@ -167,6 +167,30 @@ exportar:
   error: "No se pudo exportar: {0}"
   sinContactos: No hay contactos para exportar.
   demasiado: La cuenta tiene demasiados contactos para exportar de una vez.
+# Importar contactos de un archivo a una libreta.
+importar:
+  vcf: Importar de vCard
+  titulo: Importar contactos
+  explicacion: Elegí un archivo vCard (.vcf) para ver qué contactos trae antes de importarlos.
+  elegirArchivo: Elegir archivo…
+  libreta: Libreta de destino
+  elegirTodas: Elegir todas
+  # `{0}` elegidas de `{1}` del archivo.
+  resumen: "{0} de {1} elegidas"
+  # La insignia de una tarjeta cuyo UID ya está en la agenda.
+  yaExiste: Ya está
+  # `{0}` es cuántas ya están. Quedan sin elegir para no duplicar.
+  yaExistenAviso: "{0} ya están en la agenda y quedan sin elegir."
+  importar: Importar
+  vacio: El archivo no trae ningún contacto que se pueda leer.
+  archivoGrande: El archivo es demasiado grande para importarlo.
+  demasiados: El archivo trae demasiados contactos para importarlos de una vez.
+  # `{0}` es el motivo del error.
+  error: "No se pudo importar: {0}"
+  # `{0}` es cuántas entraron.
+  hechas: "Se importaron {0} contactos."
+  # `{0}` entraron, `{1}` no se pudieron.
+  conFallos: "Se importaron {0}; {1} no se pudieron."
 # Los botones de ir y volver entre columnas, con la ventana angosta.
 nav:
   accounts: Cuentas

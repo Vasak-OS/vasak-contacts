@@ -7,6 +7,7 @@ mod accounts;
 mod carddav;
 mod commands;
 mod dav;
+mod import;
 mod locales;
 mod photos;
 mod qr;
@@ -63,6 +64,7 @@ pub fn run() {
             commands::buscar_en_servidor,
             commands::exportar_csv,
             commands::exportar_vcf,
+            import::import_vcf,
             commands::webkit::tune_webview,
         ])
         .setup(|app| {

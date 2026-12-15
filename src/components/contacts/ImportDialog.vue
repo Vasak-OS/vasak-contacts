@@ -1,0 +1,265 @@
+<script lang="ts" setup>
+import { invoke } from '@tauri-apps/api/core';
+import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
+import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
+import {
+	ActionButton,
+	Badge,
+	Checkbox,
+	Dialog,
+	DialogBody,
+	DialogContent,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+	ListRow,
+	SelectField,
+	type SelectOption,
+} from '@vasakgroup/vue-libvasak';
+import { computed, ref, watch } from 'vue';
+import type { Contact } from '@/tools/address-book';
+import { existingCount, type ImportEntry, markExisting } from '@/tools/import-vcf';
+import { interpolar } from '@/tools/interpolar';
+import type { AddressBook } from '@/tools/library-filter';
+
+const props = defineProps<{
+	open: boolean;
+	/** Las libretas donde se puede importar, para elegir el destino. */
+	addressBooks: AddressBook[];
+	/** La agenda actual, para marcar qué tarjetas del archivo ya están (por `UID`). */
+	existing: Contact[];
+	/** Mientras el padre escribe: desactiva el botón y gira el primario. */
+	importing?: boolean;
+}>();
+
+const emit = defineEmits<{
+	'update:open': [open: boolean];
+	/** Importar lo elegido: el padre arma los parches y escribe por `save_contact`. */
+	submit: [value: { accountId: string; addressBookId: string; contacts: Contact[] }];
+}>();
+
+const { t } = useI18n();
+
+/** `pick`: elegir el archivo. `preview`: revisar qué entra y a qué libreta. */
+const step = ref<'pick' | 'preview'>('pick');
+/** Las tarjetas leídas del archivo, marcadas según si ya están en la agenda. */
+const entries = ref<ImportEntry[]>([]);
+/** Qué tarjetas entran, una por entrada: las nuevas sí, las repetidas no. */
+const picked = ref<boolean[]>([]);
+/** La libreta elegida, como `AddressBook.key`. */
+const targetKey = ref('');
+/** El motivo cuando no se pudo leer el archivo, ya traducido. */
+const readError = ref('');
+/** Mientras se lee el archivo elegido: el diálogo del sistema ya cerró. */
+const reading = ref(false);
+
+/** Las libretas para el desplegable, con el nombre de su cuenta. */
+const bookOptions = computed<SelectOption<string>[]>(() =>
+	props.addressBooks.map((book) => ({ value: book.key, label: book.name }))
+);
+/** La libreta elegida, o `null` si todavía ninguna. */
+const targetBook = computed(
+	() => props.addressBooks.find((book) => book.key === targetKey.value) ?? null
+);
+
+/** Cuántas tarjetas del archivo ya están en la agenda. */
+const yaExisten = computed(() => existingCount(entries.value));
+/** Las tarjetas elegidas para importar. */
+const elegidas = computed(() =>
+	entries.value.filter((_, index) => picked.value[index]).map((entry) => entry.contact)
+);
+/** Se puede importar con una libreta y al menos una tarjeta elegida. */
+const puedeImportar = computed(
+	() => !props.importing && targetBook.value !== null && elegidas.value.length > 0
+);
+
+/** Todas elegidas / algunas elegidas, para la casilla de «elegir todas». */
+const todasElegidas = computed(
+	() => entries.value.length > 0 && picked.value.every((value) => value)
+);
+const algunasElegidas = computed(() => picked.value.some((value) => value));
+
+/** La marca estable del backend, al texto traducido. */
+function readErrorText(mark: string): string {
+	switch (mark) {
+		case 'import-file-too-large':
+			return t('importar.archivoGrande');
+		case 'import-too-many':
+			return t('importar.demasiados');
+		case 'import-no-cards':
+			return t('importar.vacio');
+		default:
+			return interpolar(t('importar.error'), mark);
+	}
+}
+
+/**
+ * Abre el diálogo del sistema para elegir un `.vcf`, lo lee por `import_vcf`
+ * (que topa el tamaño y la cantidad) y arma la vista previa marcando por `UID`
+ * lo que ya está. Si la persona cancela el diálogo, no pasa nada.
+ */
+async function elegirArchivo() {
+	readError.value = '';
+	let ruta: string | null;
+	try {
+		const elegido = await openFileDialog({
+			multiple: false,
+			directory: false,
+			filters: [{ name: 'vCard', extensions: ['vcf'] }],
+		});
+		ruta = Array.isArray(elegido) ? (elegido[0] ?? null) : elegido;
+	} catch (error) {
+		readError.value = interpolar(t('importar.error'), String(error));
+		return;
+	}
+	if (!ruta) {
+		return;
+	}
+	reading.value = true;
+	try {
+		const leidas = await invoke<Contact[]>('import_vcf', { ruta });
+		entries.value = markExisting(leidas, props.existing);
+		// Las nuevas entran por defecto; las que ya están, no: importar no es
+		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
+		picked.value = entries.value.map((entry) => !entry.exists);
+		// Una sola libreta queda preseleccionada; con varias, la persona elige.
+		targetKey.value = props.addressBooks[0]?.key ?? '';
+		step.value = 'preview';
+	} catch (error) {
+		readError.value = readErrorText(String(error));
+	} finally {
+		reading.value = false;
+	}
+}
+
+/** Elige o quita todas de una vez. */
+function alternarTodas() {
+	const siguiente = !todasElegidas.value;
+	picked.value = entries.value.map(() => siguiente);
+}
+
+/** Un renglón corto bajo el nombre: el primer correo o teléfono de la tarjeta. */
+function detalle(contact: Contact): string {
+	return contact.emails[0]?.value || contact.phones[0]?.value || '';
+}
+
+function importar() {
+	const book = targetBook.value;
+	if (!book || elegidas.value.length === 0 || props.importing) {
+		return;
+	}
+	emit('submit', {
+		accountId: book.accountId,
+		addressBookId: book.id,
+		contacts: elegidas.value,
+	});
+}
+
+// Cada apertura empieza de cero: una importación anterior no deja su vista previa.
+watch(
+	() => props.open,
+	(abierto) => {
+		if (abierto) {
+			step.value = 'pick';
+			entries.value = [];
+			picked.value = [];
+			targetKey.value = '';
+			readError.value = '';
+			reading.value = false;
+		}
+	}
+);
+</script>
+
+<template>
+  <Dialog :open="open" @update:open="emit('update:open', $event)">
+    <DialogContent size="wide">
+      <DialogHeader closable :close-label="t('form.cancel')">
+        <DialogTitle>{{ t('importar.titulo') }}</DialogTitle>
+      </DialogHeader>
+
+      <DialogBody>
+        <!-- Paso 1: elegir el archivo. -->
+        <div v-if="step === 'pick'" class="flex flex-col gap-3">
+          <p class="text-body-s text-tx-muted">{{ t('importar.explicacion') }}</p>
+          <div>
+            <ActionButton
+              variant="primary"
+              icon="document-open"
+              icon-type="symbol"
+              :loading="reading"
+              :label="t('importar.elegirArchivo')"
+              v-bind="{ 'data-testid': 'import-choose' }"
+              @click="elegirArchivo()" />
+          </div>
+          <p v-if="readError" class="text-body-s text-status-error" role="alert">
+            {{ readError }}
+          </p>
+        </div>
+
+        <!-- Paso 2: elegir la libreta y revisar qué entra. -->
+        <div v-else class="flex flex-col gap-3">
+          <SelectField
+            v-model="targetKey"
+            :label="t('importar.libreta')"
+            :options="bookOptions" />
+
+          <div class="flex items-center justify-between gap-2">
+            <Checkbox
+              :model-value="todasElegidas"
+              :indeterminate="algunasElegidas && !todasElegidas"
+              :label="t('importar.elegirTodas')"
+              v-bind="{ 'data-testid': 'import-all' }"
+              @update:model-value="alternarTodas()" />
+            <span class="text-body-s text-tx-muted">
+              {{ interpolar(t('importar.resumen'), elegidas.length, entries.length) }}
+            </span>
+          </div>
+
+          <div class="max-h-80 overflow-y-auto">
+            <ul class="flex flex-col gap-1">
+              <li v-for="(entry, index) in entries" :key="index">
+                <ListRow
+                  :title="entry.contact.name || t('lista.sinNombre')"
+                  :description="detalle(entry.contact)"
+                  truncate>
+                  <template #leading>
+                    <Checkbox
+                      :model-value="picked[index]"
+                      hide-label
+                      :label="entry.contact.name || t('lista.sinNombre')"
+                      @update:model-value="(value: boolean) => (picked[index] = value)" />
+                  </template>
+                  <template v-if="entry.exists" #trailing>
+                    <Badge tone="warning" :label="t('importar.yaExiste')" />
+                  </template>
+                </ListRow>
+              </li>
+            </ul>
+          </div>
+
+          <p v-if="yaExisten > 0" class="text-body-s text-tx-muted">
+            {{ interpolar(t('importar.yaExistenAviso'), yaExisten) }}
+          </p>
+        </div>
+      </DialogBody>
+
+      <DialogFooter>
+        <ActionButton
+          variant="secondary"
+          :label="t('form.cancel')"
+          @click="emit('update:open', false)" />
+        <ActionButton
+          v-if="step === 'preview'"
+          variant="primary"
+          icon="document-import"
+          icon-type="symbol"
+          :disabled="!puedeImportar"
+          :loading="importing"
+          :label="t('importar.importar')"
+          v-bind="{ 'data-testid': 'import-confirm' }"
+          @click="importar()" />
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>
