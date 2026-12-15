@@ -188,6 +188,26 @@ describe('búsqueda, las dos trampas de los teléfonos', () => {
 	});
 });
 
+describe('búsqueda, palabra con letras y un dígito incidental', () => {
+	const lista = [
+		contact('Ana', { phones: [{ label: 'cell', value: '+54 11 5555-1234' }] }),
+		contact('Zoe', { phones: [{ label: 'cell', value: '+54 11 4444-0010' }] }),
+	];
+
+	test('«ana1» encuentra a Ana por el nombre y no por el teléfono', () => {
+		const encontrados = agenda.searchMatches(lista, 'ana1');
+		const ana = encontrados.find((m) => m.contact.name === 'Ana');
+		expect(ana).toBeDefined();
+		expect(ana?.fields).toContain('name');
+		expect(ana?.fields).not.toContain('phone');
+	});
+
+	test('«ana1» no trae a un contacto que no se llama Ana por un «1» de su teléfono', () => {
+		const encontrados = agenda.searchMatches(lista, 'ana1');
+		expect(encontrados.map((m) => m.contact.name)).not.toContain('Zoe');
+	});
+});
+
 describe('búsqueda, orden por calidad de coincidencia', () => {
 	test('exacta, luego prefijo, luego subcadena, luego fonética', () => {
 		// Se arma en el orden contrario al esperado: si no ordena, falla.

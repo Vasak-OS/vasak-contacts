@@ -386,14 +386,21 @@ function scoreWord(word: string, f: IndexedField): number {
 		if (f.tokens.includes(word)) return MATCH_EXACT;
 		return f.tokens.some((t) => t.startsWith(word)) ? MATCH_PREFIX : MATCH_SUBSTRING;
 	}
-	// Y si la palabra tiene dígitos, también por sus dígitos solos: así
-	// «(11) 5555-1234» encuentra un número guardado como «11/5555 1234».
+	// Y si la palabra es un número escrito con separadores, también por sus
+	// dígitos solos contra los teléfonos: así «(11) 5555-1234» encuentra uno
+	// guardado como «11/5555 1234».
 	//
 	// **Sólo si quedan dígitos.** Una palabra sin ninguno queda en la cadena
 	// vacía, y todo texto la contiene: sin este control, buscar «nadie»
 	// devolvía la agenda entera.
+	//
+	// **Y sólo si no tiene letras.** «ana1» no es una consulta de número: su «1»
+	// es incidental. Tratarlo como número lo cortaba justo acá —nunca llegaba a
+	// la coincidencia fonética que lo lleva a «Ana»— y de paso hacía que su «1»
+	// trajera cualquier teléfono. Con letras sigue de largo, y su dígito no cuenta.
 	const digitsOnly = word.replace(/\D/g, '');
-	if (digitsOnly.length > 0) {
+	const isNumberQuery = digitsOnly.length > 0 && !/\p{L}/u.test(word);
+	if (isNumberQuery) {
 		return f.isPhone && f.text.includes(digitsOnly) ? MATCH_SUBSTRING : 0;
 	}
 	if (f.isPhone) return 0;
