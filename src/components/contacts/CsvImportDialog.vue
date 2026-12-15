@@ -1,6 +1,5 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import {
 	ActionButton,
@@ -24,6 +23,7 @@ import {
 	parseCsv,
 	rowsToFormStates,
 } from '@/tools/csv-import';
+import { importReadErrorText, pickImportFile } from '@/tools/import-dialog';
 import { interpolar } from '@/tools/interpolar';
 import type { AddressBook } from '@/tools/library-filter';
 
@@ -89,16 +89,6 @@ watch(resultStates, (states) => {
 	picked.value = states.map(() => true);
 });
 
-/** La marca estable del backend, al texto traducido. */
-function readErrorText(mark: string): string {
-	switch (mark) {
-		case 'import-file-too-large':
-			return t('importar.archivoGrande');
-		default:
-			return interpolar(t('importar.error'), mark);
-	}
-}
-
 /**
  * Abre el diálogo del sistema para elegir un `.csv`, lo lee por `read_csv` (que
  * topa el tamaño y lo decodifica a UTF-8), lo parsea y propone el mapeo de
@@ -106,24 +96,17 @@ function readErrorText(mark: string): string {
  */
 async function elegirArchivo() {
 	readError.value = '';
-	let ruta: string | null;
-	try {
-		const elegido = await openFileDialog({
-			multiple: false,
-			directory: false,
-			filters: [{ name: 'CSV', extensions: ['csv'] }],
-		});
-		ruta = Array.isArray(elegido) ? (elegido[0] ?? null) : elegido;
-	} catch (error) {
-		readError.value = interpolar(t('importar.error'), String(error));
+	const elegido = await pickImportFile(t, 'CSV', 'csv');
+	if (elegido.kind === 'cancelled') {
 		return;
 	}
-	if (!ruta) {
+	if (elegido.kind === 'error') {
+		readError.value = elegido.message;
 		return;
 	}
 	reading.value = true;
 	try {
-		const texto = await invoke<string>('read_csv', { ruta });
+		const texto = await invoke<string>('read_csv', { ruta: elegido.ruta });
 		const filas = parseCsv(texto);
 		// La primera fila son los encabezados; el resto, los datos. Sin datos no hay
 		// nada que importar.
@@ -137,7 +120,7 @@ async function elegirArchivo() {
 		targetKey.value = props.addressBooks[0]?.key ?? '';
 		step.value = 'map';
 	} catch (error) {
-		readError.value = readErrorText(String(error));
+		readError.value = importReadErrorText(t, String(error));
 	} finally {
 		reading.value = false;
 	}
