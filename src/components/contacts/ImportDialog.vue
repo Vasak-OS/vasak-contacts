@@ -1,6 +1,5 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import {
 	ActionButton,
@@ -18,6 +17,7 @@ import {
 } from '@vasakgroup/vue-libvasak';
 import { computed, ref, watch } from 'vue';
 import type { Contact } from '@/tools/address-book';
+import { importReadErrorText, pickImportFile } from '@/tools/import-dialog';
 import { existingCount, type ImportEntry, markExisting } from '@/tools/import-vcf';
 import { interpolar } from '@/tools/interpolar';
 import type { AddressBook } from '@/tools/library-filter';
@@ -79,20 +79,6 @@ const todasElegidas = computed(
 );
 const algunasElegidas = computed(() => picked.value.some((value) => value));
 
-/** La marca estable del backend, al texto traducido. */
-function readErrorText(mark: string): string {
-	switch (mark) {
-		case 'import-file-too-large':
-			return t('importar.archivoGrande');
-		case 'import-too-many':
-			return t('importar.demasiados');
-		case 'import-no-cards':
-			return t('importar.vacio');
-		default:
-			return interpolar(t('importar.error'), mark);
-	}
-}
-
 /**
  * Abre el diálogo del sistema para elegir un `.vcf`, lo lee por `import_vcf`
  * (que topa el tamaño y la cantidad) y arma la vista previa marcando por `UID`
@@ -100,24 +86,17 @@ function readErrorText(mark: string): string {
  */
 async function elegirArchivo() {
 	readError.value = '';
-	let ruta: string | null;
-	try {
-		const elegido = await openFileDialog({
-			multiple: false,
-			directory: false,
-			filters: [{ name: 'vCard', extensions: ['vcf'] }],
-		});
-		ruta = Array.isArray(elegido) ? (elegido[0] ?? null) : elegido;
-	} catch (error) {
-		readError.value = interpolar(t('importar.error'), String(error));
+	const elegido = await pickImportFile(t, 'vCard', 'vcf');
+	if (elegido.kind === 'cancelled') {
 		return;
 	}
-	if (!ruta) {
+	if (elegido.kind === 'error') {
+		readError.value = elegido.message;
 		return;
 	}
 	reading.value = true;
 	try {
-		const leidas = await invoke<Contact[]>('import_vcf', { ruta });
+		const leidas = await invoke<Contact[]>('import_vcf', { ruta: elegido.ruta });
 		entries.value = markExisting(leidas, props.existing);
 		// Las nuevas entran por defecto; las que ya están, no: importar no es
 		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
@@ -126,7 +105,7 @@ async function elegirArchivo() {
 		targetKey.value = props.addressBooks[0]?.key ?? '';
 		step.value = 'preview';
 	} catch (error) {
-		readError.value = readErrorText(String(error));
+		readError.value = importReadErrorText(t, String(error));
 	} finally {
 		reading.value = false;
 	}

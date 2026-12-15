@@ -191,6 +191,28 @@ importar:
   hechas: "Se importaron {0} contactos."
   # `{0}` entraron, `{1}` no se pudieron.
   conFallos: "Se importaron {0}; {1} no se pudieron."
+# Importar contactos de un CSV (Google, Outlook, planillas): mapear columnas a campos.
+csv:
+  importar: Importar de CSV
+  titulo: Importar contactos de un CSV
+  explicacion: Elegí un archivo CSV (de Google Contacts, Outlook o una planilla) para mapear sus columnas a los campos.
+  mapeoExplicacion: Decí a qué campo va cada columna. Se detectaron las de Google y Outlook; revisalas y corregí lo que haga falta.
+  columnaSinNombre: (columna sin nombre)
+  # A qué campo manda una columna, en el desplegable de cada una.
+  campo:
+    ignore: No importar
+    name: Nombre
+    firstName: Nombre de pila
+    lastName: Apellido
+    organization: Organización
+    note: Nota
+    email: Correo
+    phone: Teléfono
+    addressStreet: Dirección — calle
+    addressCity: Dirección — ciudad
+    addressRegion: Dirección — provincia
+    addressPostalCode: Dirección — código postal
+    addressCountry: Dirección — país
 # Los botones de ir y volver entre columnas, con la ventana angosta.
 nav:
   accounts: Cuentas

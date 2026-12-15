@@ -65,6 +65,7 @@ pub fn run() {
             commands::exportar_csv,
             commands::exportar_vcf,
             import::import_vcf,
+            import::read_csv,
             commands::webkit::tune_webview,
         ])
         .setup(|app| {

@@ -16,6 +16,7 @@ import ConflictDialog from '@/components/contacts/ConflictDialog.vue';
 import ContactDetail from '@/components/contacts/ContactDetail.vue';
 import ContactForm from '@/components/contacts/ContactForm.vue';
 import ContactList from '@/components/contacts/ContactList.vue';
+import CsvImportDialog from '@/components/contacts/CsvImportDialog.vue';
 import ImportDialog from '@/components/contacts/ImportDialog.vue';
 import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
@@ -25,7 +26,7 @@ import { useNarrowRow } from '@/composables/use-narrow-row';
 import { useOwnCard } from '@/composables/use-own-card';
 import WindowAppLayout from '@/layouts/WindowAppLayout.vue';
 import type { Contact } from '@/tools/address-book';
-import { buildContactPatch } from '@/tools/contact-patch';
+import { buildContactPatch, type ContactFormState } from '@/tools/contact-patch';
 import { contactsToCsv } from '@/tools/csv';
 import { formStateFromContact } from '@/tools/import-vcf';
 import { claveSegunCantidad, interpolar } from '@/tools/interpolar';
@@ -343,6 +344,56 @@ async function submitImport(value: {
 	}
 }
 
+/** El diálogo de importar un CSV (vasak-contacts#9). */
+const csvOpen = ref(false);
+/** Mientras se escriben las tarjetas importadas del CSV. */
+const csvImportando = ref(false);
+
+/** Abre el diálogo de importar un CSV. */
+function openCsvImport() {
+	csvOpen.value = true;
+}
+
+/**
+ * Escribe los contactos mapeados del CSV, por el mismo camino que crea un
+ * contacto a mano (`save_contact`, #2): el diálogo ya pasó cada fila a un estado
+ * de formulario según el mapeo de columnas, y acá se arma el parche de creación
+ * de cada uno. Deja el resultado en el aviso de la barra; `importContacts` ya
+ * releyó.
+ */
+async function submitCsvImport(value: {
+	accountId: string;
+	addressBookId: string;
+	states: ContactFormState[];
+}) {
+	if (csvImportando.value) {
+		return;
+	}
+	csvImportando.value = true;
+	actionNotice.value = '';
+	try {
+		const payloads = value.states.map((state) => buildContactPatch(state, { mode: 'create' }));
+		const { ok, failed, lastError } = await importContacts(
+			value.accountId,
+			value.addressBookId,
+			payloads
+		);
+		if (failed > 0) {
+			actionNotice.value = interpolar(t('importar.conFallos'), String(ok), String(failed));
+			if (lastError) {
+				console.error('no se pudieron importar algunas filas del CSV', lastError);
+			}
+		} else {
+			actionNotice.value = interpolar(t('importar.hechas'), String(ok));
+		}
+		csvOpen.value = false;
+	} catch (e) {
+		actionNotice.value = interpolar(t('importar.error'), String(e));
+	} finally {
+		csvImportando.value = false;
+	}
+}
+
 /**
  * El botón de «volver a pedir el permiso»: mientras pide se desactiva —no es
  * instantáneo y dos clics seguidos chocan con el techo de uno por minuto— y, si
@@ -489,6 +540,17 @@ onMounted(cargar);
         :title="t('importar.vcf')"
         v-bind="{ 'data-testid': 'import-vcf' }"
         @click="openImport()" />
+      <!-- Importar contactos de un CSV (Google, Outlook, planillas): mapeando las
+           columnas a los campos. Mismas condiciones que importar de vCard. -->
+      <ActionButton
+        v-if="!sinPermiso && addressBooks.length > 0"
+        variant="ghost"
+        label=""
+        icon="x-office-spreadsheet"
+        :icon-alt="t('csv.importar')"
+        :title="t('csv.importar')"
+        v-bind="{ 'data-testid': 'import-csv' }"
+        @click="openCsvImport()" />
       <!-- Mi código QR: el de la tarjeta propia. Sólo si hay agenda que mirar. -->
       <ActionButton
         v-if="!sinPermiso && contactos.length > 0"
@@ -680,6 +742,14 @@ onMounted(cargar);
       :existing="contactos"
       :importing="importando"
       @submit="submitImport" />
+
+    <!-- Importar un CSV: elegir archivo, mapear las columnas a los campos y
+         revisar qué entra. Flota dentro de la ventana, así que es opaco. -->
+    <CsvImportDialog
+      v-model:open="csvOpen"
+      :address-books="addressBooks"
+      :importing="csvImportando"
+      @submit="submitCsvImport" />
 
     <!-- El código QR de una tarjeta, con las casillas de qué va. Flota dentro de
          la ventana, así que es opaco (lo pone `DialogContent`). -->
