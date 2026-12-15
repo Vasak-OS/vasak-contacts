@@ -131,6 +131,44 @@ fn read_vcf_file(ruta: &str) -> Result<Vec<Contact>, String> {
     contacts_from_vcf(&bytes)
 }
 
+/// El texto de un CSV decodificado a UTF-8, con el mismo criterio defensivo que
+/// el `.vcf`: UTF-8 con caída a Windows-1252 y sin BOM. Pura, para probar sin
+/// disco.
+///
+/// El CSV lo escribió una planilla, y las planillas no se ponen de acuerdo: Excel
+/// en Windows lo guarda con BOM y a veces en Windows-1252, no en UTF-8. Decodificar
+/// mal no rompe el formato —las comas y los saltos son ASCII— pero sí los acentos:
+/// un contacto «José» quedaría «JosÃ©» o «Jos?». `bytes_to_text(_, None)` prueba
+/// UTF-8, cae a Windows-1252 y saca el BOM, que es lo que hace falta. El mapeo de
+/// columnas a campos lo hace la ventana sobre este texto (`tools/csv-import.ts`).
+pub fn decode_csv(bytes: &[u8]) -> String {
+    bytes_to_text(bytes, None)
+}
+
+/// Lee el CSV que **eligió la persona** en el diálogo del sistema y devuelve su
+/// texto ya decodificado, para que la ventana lo parsee y mapee. No escribe nada.
+///
+/// El tamaño se mira **antes** de leer, con el metadato, y con el mismo tope que
+/// el `.vcf` ([`MAX_IMPORT_BYTES`]): un CSV también se lee entero. La lectura va
+/// en un hilo aparte porque el archivo puede estar en un disco lento o de red.
+#[tauri::command]
+pub async fn read_csv(ruta: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_csv_file(&ruta))
+        .await
+        .map_err(|e| format!("no se pudo leer el archivo: {e}"))?
+}
+
+/// El trabajo en disco de [`read_csv`], aparte para probarlo sin runtime async.
+fn read_csv_file(ruta: &str) -> Result<String, String> {
+    let metadata =
+        std::fs::metadata(ruta).map_err(|e| format!("no se pudo abrir el archivo: {e}"))?;
+    if metadata.len() > MAX_IMPORT_BYTES {
+        return Err(IMPORT_FILE_TOO_LARGE.to_string());
+    }
+    let bytes = std::fs::read(ruta).map_err(|e| format!("no se pudo leer el archivo: {e}"))?;
+    Ok(decode_csv(&bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +406,50 @@ mod tests {
 
         let inexistente = dir.join("no-esta.vcf");
         assert!(read_vcf_file(inexistente.to_str().unwrap()).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn decode_csv_con_utf8_valido_lo_devuelve_igual() {
+        let texto = "nombre,nota\nJosé,Ñandú — ok\n";
+
+        assert_eq!(decode_csv(texto.as_bytes()), texto);
+    }
+
+    #[test]
+    fn decode_csv_con_una_e_cruda_en_windows_1252_la_decodifica() {
+        let mut bytes = b"nombre\nJos".to_vec();
+        bytes.push(0xE9);
+        bytes.push(b'\n');
+        assert!(std::str::from_utf8(&bytes).is_err());
+
+        assert_eq!(decode_csv(&bytes), "nombre\nJosé\n");
+    }
+
+    #[test]
+    fn decode_csv_con_bom_no_deja_el_bom_pegado_a_la_primera_celda() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"Name,E-mail 1 - Value\n");
+
+        let texto = decode_csv(&bytes);
+
+        assert!(texto.starts_with("Name,"));
+        assert!(!texto.contains('\u{FEFF}'));
+    }
+
+    #[test]
+    fn read_csv_file_lee_el_archivo_y_rechaza_el_que_no_existe() {
+        let dir = std::env::temp_dir().join(format!("vasak-import-csv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("agenda.csv");
+        std::fs::write(&ruta, "Name,Notes\nJosé,\"a,b\"\n").unwrap();
+
+        let texto = read_csv_file(ruta.to_str().unwrap()).expect("debería leerse");
+        assert_eq!(texto, "Name,Notes\nJosé,\"a,b\"\n");
+
+        let inexistente = dir.join("no-esta.csv");
+        assert!(read_csv_file(inexistente.to_str().unwrap()).is_err());
 
         std::fs::remove_dir_all(&dir).ok();
     }
