@@ -148,6 +148,30 @@ exportar:
   error: "Could not export: {0}"
   sinContactos: No contacts to export.
   demasiado: This account has too many contacts to export at once.
+# Importar contactos de un archivo a una libreta.
+importar:
+  vcf: Import from vCard
+  titulo: Import contacts
+  explicacion: Pick a vCard (.vcf) file to see which contacts it holds before importing them.
+  elegirArchivo: Choose file…
+  libreta: Destination address book
+  elegirTodas: Select all
+  # `{0}` elegidas de `{1}` del archivo.
+  resumen: "{0} of {1} selected"
+  # La insignia de una tarjeta cuyo UID ya está en la agenda.
+  yaExiste: Already here
+  # `{0}` es cuántas ya están. Quedan sin elegir para no duplicar.
+  yaExistenAviso: "{0} are already in your contacts and stay unselected."
+  importar: Import
+  vacio: The file holds no contacts that can be read.
+  archivoGrande: The file is too large to import.
+  demasiados: The file holds too many contacts to import at once.
+  # `{0}` es el motivo del error.
+  error: "Could not import: {0}"
+  # `{0}` es cuántas entraron.
+  hechas: "Imported {0} contacts."
+  # `{0}` entraron, `{1}` no se pudieron.
+  conFallos: "Imported {0}; {1} could not be imported."
 nav:
   accounts: Accounts
   contacts: Contacts

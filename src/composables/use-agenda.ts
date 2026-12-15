@@ -354,6 +354,47 @@ export function useAgenda(locale: () => string) {
 	}
 
 	/**
+	 * Crea varias tarjetas de una importación en una libreta (vasak-contacts#9),
+	 * por el **mismo** camino de escritura que crea una a mano (`save_contact` →
+	 * `put_contact`, #2): no hay un segundo camino de escritura.
+	 *
+	 * No relee tras cada una —serían decenas de recargas en una importación
+	 * grande, y la lista parpadearía—: escribe todas con `if_match` vacío (crear)
+	 * y relee **una sola vez** al final. Los parches los arma la ventana con
+	 * `buildContactPatch(..., { mode: 'create' })` sobre cada tarjeta leída.
+	 *
+	 * Devuelve cuántas entraron, cuántas no, y la última marca de error cruda para
+	 * que la vista la traduzca. Una que falla no corta a las demás: una tarjeta
+	 * suelta con un dato que el almacén rechaza no debe abortar el resto de la
+	 * importación.
+	 */
+	async function importContacts(
+		accountId: string,
+		addressBookId: string,
+		payloads: Record<string, unknown>[]
+	): Promise<{ ok: number; failed: number; lastError: string | null }> {
+		let ok = 0;
+		let failed = 0;
+		let lastError: string | null = null;
+		for (const payload of payloads) {
+			try {
+				await invoke<string>('save_contact', {
+					accountId,
+					addressBookId,
+					payload,
+					ifMatch: '',
+				});
+				ok++;
+			} catch (e) {
+				failed++;
+				lastError = String(e);
+			}
+		}
+		await cargar();
+		return { ok, failed, lastError };
+	}
+
+	/**
 	 * Borra un contacto del almacén y relee.
 	 *
 	 * Se lo saca de la lista en el acto —optimista— para que la ventana no
@@ -610,6 +651,7 @@ export function useAgenda(locale: () => string) {
 		refresh,
 		pedirPermisoDeNuevo,
 		saveContact,
+		importContacts,
 		deleteContact,
 		getConflict,
 		resolveConflict,

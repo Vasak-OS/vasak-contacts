@@ -16,6 +16,7 @@ import ConflictDialog from '@/components/contacts/ConflictDialog.vue';
 import ContactDetail from '@/components/contacts/ContactDetail.vue';
 import ContactForm from '@/components/contacts/ContactForm.vue';
 import ContactList from '@/components/contacts/ContactList.vue';
+import ImportDialog from '@/components/contacts/ImportDialog.vue';
 import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
 import ScanDialog from '@/components/contacts/ScanDialog.vue';
@@ -24,7 +25,9 @@ import { useNarrowRow } from '@/composables/use-narrow-row';
 import { useOwnCard } from '@/composables/use-own-card';
 import WindowAppLayout from '@/layouts/WindowAppLayout.vue';
 import type { Contact } from '@/tools/address-book';
+import { buildContactPatch } from '@/tools/contact-patch';
 import { contactsToCsv } from '@/tools/csv';
+import { formStateFromContact } from '@/tools/import-vcf';
 import { claveSegunCantidad, interpolar } from '@/tools/interpolar';
 import { type Pane, paneClass } from '@/tools/narrow-layout';
 import { isStorePermissionDenied, reaskNoticeKey } from '@/tools/store-permission';
@@ -45,6 +48,7 @@ const {
 	refresh,
 	pedirPermisoDeNuevo,
 	saveContact,
+	importContacts,
 	deleteContact,
 	getConflict,
 	resolveConflict,
@@ -286,6 +290,59 @@ async function exportarVcf() {
 	}
 }
 
+/** El diálogo de importar un `.vcf` (vasak-contacts#9). */
+const importOpen = ref(false);
+/** Mientras se escriben las tarjetas importadas: desactiva el botón del diálogo. */
+const importando = ref(false);
+
+/** Abre el diálogo de importar. Sólo si hay una libreta donde poner lo leído. */
+function openImport() {
+	importOpen.value = true;
+}
+
+/**
+ * Escribe las tarjetas elegidas en la importación, por el mismo camino que crea
+ * un contacto a mano (`save_contact`, #2): cada tarjeta leída se pasa a un parche
+ * de creación (`buildContactPatch` sobre `formStateFromContact`) y se manda. Al
+ * terminar cierra el diálogo y deja el resultado en el aviso de la barra —cuántas
+ * entraron, y cuántas no si alguna falló—; `importContacts` ya releyó la agenda.
+ */
+async function submitImport(value: {
+	accountId: string;
+	addressBookId: string;
+	contacts: Contact[];
+}) {
+	if (importando.value) {
+		return;
+	}
+	importando.value = true;
+	actionNotice.value = '';
+	try {
+		const payloads = value.contacts.map((contact) =>
+			buildContactPatch(formStateFromContact(contact), { mode: 'create' })
+		);
+		const { ok, failed, lastError } = await importContacts(
+			value.accountId,
+			value.addressBookId,
+			payloads
+		);
+		if (failed > 0) {
+			actionNotice.value = interpolar(t('importar.conFallos'), String(ok), String(failed));
+			// El último motivo crudo, por si ayuda a entender qué rechazó el almacén.
+			if (lastError) {
+				console.error('no se pudieron importar algunas tarjetas', lastError);
+			}
+		} else {
+			actionNotice.value = interpolar(t('importar.hechas'), String(ok));
+		}
+		importOpen.value = false;
+	} catch (e) {
+		actionNotice.value = interpolar(t('importar.error'), String(e));
+	} finally {
+		importando.value = false;
+	}
+}
+
 /**
  * El botón de «volver a pedir el permiso»: mientras pide se desactiva —no es
  * instantáneo y dos clics seguidos chocan con el techo de uno por minuto— y, si
@@ -420,6 +477,18 @@ onMounted(cargar);
         :title="t('exportar.vcf')"
         v-bind="{ 'data-testid': 'export-vcf' }"
         @click="exportarVcf()" />
+      <!-- Importar contactos de un `.vcf`. Sólo si hay una libreta donde
+           ponerlos —sin cuentas conectadas no hay dónde— y nunca con el almacén
+           negado. -->
+      <ActionButton
+        v-if="!sinPermiso && addressBooks.length > 0"
+        variant="ghost"
+        label=""
+        icon="document-import"
+        :icon-alt="t('importar.vcf')"
+        :title="t('importar.vcf')"
+        v-bind="{ 'data-testid': 'import-vcf' }"
+        @click="openImport()" />
       <!-- Mi código QR: el de la tarjeta propia. Sólo si hay agenda que mirar. -->
       <ActionButton
         v-if="!sinPermiso && contactos.length > 0"
@@ -601,6 +670,16 @@ onMounted(cargar);
     <!-- El lector de código QR: cámara o imagen. Lo que lee abre el formulario
          de crear, precargado, para revisar antes de guardar. -->
     <ScanDialog v-model:open="scanOpen" @scanned="onScanned" />
+
+    <!-- Importar un `.vcf`: elegir archivo y libreta, y revisar qué entra con
+         los repetidos marcados. Flota dentro de la ventana, así que es opaco
+         (lo pone `DialogContent`). -->
+    <ImportDialog
+      v-model:open="importOpen"
+      :address-books="addressBooks"
+      :existing="contactos"
+      :importing="importando"
+      @submit="submitImport" />
 
     <!-- El código QR de una tarjeta, con las casillas de qué va. Flota dentro de
          la ventana, así que es opaco (lo pone `DialogContent`). -->
