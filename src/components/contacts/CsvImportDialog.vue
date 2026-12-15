@@ -20,6 +20,7 @@ import {
 	detectMapping,
 	FIELD_KEYS,
 	type FieldKey,
+	MAX_IMPORT_ROWS,
 	parseCsv,
 	rowsToFormStates,
 } from '@/tools/csv-import';
@@ -112,6 +113,12 @@ async function elegirArchivo() {
 		// nada que importar.
 		if (filas.length < 2) {
 			readError.value = t('importar.vacio');
+			return;
+		}
+		// Demasiadas filas no son una vista previa revisable y agotan la memoria de
+		// la ventana: se rechaza antes de armarla, con el mismo criterio que el .vcf.
+		if (filas.length - 1 > MAX_IMPORT_ROWS) {
+			readError.value = t('importar.demasiados');
 			return;
 		}
 		headers.value = filas[0];
