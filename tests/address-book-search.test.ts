@@ -317,6 +317,19 @@ describe('búsqueda, índice memoizado por contacto', () => {
 		expect(agenda.searchContacts([editada], 'gonzalez')).toEqual([]);
 	});
 
+	test('searchMatches usa el índice cacheado: una mutación in-place de un campo indexado no se refleja', () => {
+		const c = contact('Ana Gonzalez', { uid: 'u1' });
+		expect(nombres(agenda.searchContacts([c], 'gonzalez'))).toEqual(['Ana Gonzalez']);
+
+		// Mutar un campo indexado de una tarjeta viva es justo lo que NO se debe
+		// hacer en producción (el almacén entrega tarjetas nuevas al editar). Acá
+		// se hace sólo para observar que la búsqueda lee el índice guardado.
+		c.name = 'Ana Rodriguez';
+
+		expect(agenda.searchContacts([c], 'rodriguez')).toEqual([]);
+		expect(nombres(agenda.searchContacts([c], 'gonzalez'))).toEqual(['Ana Rodriguez']);
+	});
+
 	test('repetir la búsqueda sobre la misma lista da los mismos resultados', () => {
 		const lista = [
 			contact('Ana Gonzalez'),
