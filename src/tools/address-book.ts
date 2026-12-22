@@ -338,7 +338,7 @@ const MATCH_PREFIX = 3;
 const MATCH_SUBSTRING = 2;
 const MATCH_PHONETIC = 1;
 
-interface IndexedField {
+export interface IndexedField {
 	field: SearchField;
 	text: string;
 	tokens: string[];
@@ -346,7 +346,7 @@ interface IndexedField {
 	isPhone: boolean;
 }
 
-function indexContact(contact: Contact): IndexedField[] {
+function computeIndex(contact: Contact): IndexedField[] {
 	const raw: [SearchField, string][] = [
 		['name', contact.name],
 		// El apodo es como muchos buscan a alguien: «Pato» y no «Joaquín».
@@ -378,6 +378,34 @@ function indexContact(contact: Contact): IndexedField[] {
 				isPhone: field === 'phone',
 			};
 		});
+}
+
+const indexCache = new WeakMap<Contact, IndexedField[]>();
+
+/**
+ * El índice de un contacto, calculado una sola vez por tarjeta.
+ *
+ * `searchMatches` corre entero por cada tecla que se escribe en el buscador, y
+ * armar el índice —sacar acentos, partir en palabras, juntar las direcciones—
+ * no es gratis cuando la agenda tiene miles de tarjetas. Como entre una tecla y
+ * la siguiente la lista es la misma, se guarda el índice contra el **objeto**
+ * del contacto en un `WeakMap`: la misma tarjeta lo reusa, y recién se recalcula
+ * cuando el almacén entrega una tarjeta nueva.
+ *
+ * La llave es la identidad del objeto, no su contenido: el almacén arma
+ * tarjetas nuevas al releer o editar (`store::contacts_from`), así que una
+ * edición llega como otro objeto y cae sola del caché. Por lo mismo, **nunca se
+ * muta un campo indexado de una tarjeta ya viva**: el índice guardado quedaría
+ * viejo. Los campos que la ventana sí pisa encima (`account_id`, `from_server`,
+ * `sync_state`, `etag`) no entran al índice, y no lo invalidan. Al ser `Weak`,
+ * la entrada se libera cuando la tarjeta deja de existir.
+ */
+export function indexContact(contact: Contact): IndexedField[] {
+	const cached = indexCache.get(contact);
+	if (cached) return cached;
+	const index = computeIndex(contact);
+	indexCache.set(contact, index);
+	return index;
 }
 
 /** Cómo coincide una palabra con un campo: 0 si no coincide. */

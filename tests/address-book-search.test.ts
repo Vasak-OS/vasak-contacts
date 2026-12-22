@@ -294,3 +294,53 @@ describe('búsqueda, privacidad de las notas', () => {
 		expect(encontrado.fields).toContain('name');
 	});
 });
+
+describe('búsqueda, índice memoizado por contacto', () => {
+	test('el índice de la misma tarjeta es el mismo arreglo en llamadas repetidas', () => {
+		const c = contact('Ana Gonzalez', { nickname: 'Anita' });
+		expect(agenda.indexContact(c)).toBe(agenda.indexContact(c));
+	});
+
+	test('dos tarjetas distintas con el mismo contenido no comparten índice', () => {
+		const a = contact('Ana Gonzalez');
+		const b = contact('Ana Gonzalez');
+		expect(agenda.indexContact(a)).not.toBe(agenda.indexContact(b));
+	});
+
+	test('una tarjeta editada, que llega como objeto nuevo, se encuentra por el nombre nuevo y no por el viejo', () => {
+		const vieja = contact('Ana Gonzalez', { uid: 'u1' });
+		// Se calienta el caché de la tarjeta vieja.
+		expect(nombres(agenda.searchContacts([vieja], 'gonzalez'))).toEqual(['Ana Gonzalez']);
+
+		const editada = { ...vieja, name: 'Ana Rodriguez' };
+		expect(nombres(agenda.searchContacts([editada], 'rodriguez'))).toEqual(['Ana Rodriguez']);
+		expect(agenda.searchContacts([editada], 'gonzalez')).toEqual([]);
+	});
+
+	test('searchMatches usa el índice cacheado: una mutación in-place de un campo indexado no se refleja', () => {
+		const c = contact('Ana Gonzalez', { uid: 'u1' });
+		expect(nombres(agenda.searchContacts([c], 'gonzalez'))).toEqual(['Ana Gonzalez']);
+
+		// Mutar un campo indexado de una tarjeta viva es justo lo que NO se debe
+		// hacer en producción (el almacén entrega tarjetas nuevas al editar). Acá
+		// se hace sólo para observar que la búsqueda lee el índice guardado.
+		c.name = 'Ana Rodriguez';
+
+		expect(agenda.searchContacts([c], 'rodriguez')).toEqual([]);
+		expect(nombres(agenda.searchContacts([c], 'gonzalez'))).toEqual(['Ana Rodriguez']);
+	});
+
+	test('repetir la búsqueda sobre la misma lista da los mismos resultados', () => {
+		const lista = [
+			contact('Ana Gonzalez'),
+			contact('Luis Martinez'),
+			contact('Steven Rojas'),
+			contact('Carlos Vargas'),
+		];
+		const primera = agenda.searchMatches(lista, 'gonsález');
+		const segunda = agenda.searchMatches(lista, 'gonsález');
+		expect(segunda).toEqual(primera);
+		expect(nombres(agenda.searchContacts(lista, 'bargas'))).toEqual(['Carlos Vargas']);
+		expect(nombres(agenda.searchContacts(lista, 'bargas'))).toEqual(['Carlos Vargas']);
+	});
+});
