@@ -180,7 +180,7 @@ watch(
         <DialogTitle>{{ t('papelera.purgarTitulo') }}</DialogTitle>
       </DialogHeader>
       <DialogBody>
-        <p class="text-body-s text-tx-default">{{ confirmTexto }}</p>
+        <p class="text-body-s text-tx-main">{{ confirmTexto }}</p>
       </DialogBody>
       <DialogFooter>
         <ActionButton variant="secondary" :label="t('form.cancel')" @click="pendiente = null" />
