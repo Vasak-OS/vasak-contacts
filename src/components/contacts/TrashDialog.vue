@@ -20,6 +20,14 @@ const props = defineProps<{
 	open: boolean;
 	/** Los contactos en la papelera, con cuándo se borraron. Ver `trashedView`. */
 	trashed: TrashedContact[];
+	/**
+	 * Mientras una purga o un vaciado está en curso. Desactiva restaurar, purgar y
+	 * vaciar: sin esto, con un borrado real en vuelo se podría «restaurar» un
+	 * contacto cuyo `delete_contact` ya salió —la fila desaparecería de la papelera
+	 * pero el almacén lo borraría igual— y perderlo. Con las acciones quietas hasta
+	 * que la operación termina, no hay esa carrera.
+	 */
+	busy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -139,6 +147,7 @@ watch(
                         icon="edit-undo"
                         icon-type="symbol"
                         label=""
+                        :disabled="busy"
                         :icon-alt="t('papelera.restaurar')"
                         :title="t('papelera.restaurar')"
                         v-bind="{ 'data-testid': 'trash-restore' }"
@@ -150,6 +159,7 @@ watch(
                         icon="user-trash"
                         icon-type="symbol"
                         label=""
+                        :disabled="busy"
                         :icon-alt="t('papelera.purgar')"
                         :title="t('papelera.purgar')"
                         v-bind="{ 'data-testid': 'trash-purge' }"
@@ -173,6 +183,7 @@ watch(
           variant="danger"
           icon="user-trash"
           icon-type="symbol"
+          :disabled="busy"
           :label="t('papelera.vaciar')"
           v-bind="{ 'data-testid': 'trash-empty' }"
           @click="pedirVaciar()" />
