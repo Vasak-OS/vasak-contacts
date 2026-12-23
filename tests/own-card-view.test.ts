@@ -15,6 +15,7 @@ import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
 import { emptyContact } from '@/tools/address-book';
 import { loadOwnCardKey, saveOwnCardKey } from '@/tools/own-card';
+import { addToTrash, saveTrash } from '@/tools/trash';
 import AddressBookView from '@/views/AddressBookView.vue';
 import { answerCommand, invokedCommands, olvidarTodo } from './dobles';
 
@@ -188,5 +189,80 @@ describe('la ventana', () => {
 		expect(wrapper.findComponent(QrDialog).props('open')).toBe(false);
 		expect(loadOwnCardKey()).toBe('');
 		log.mockRestore();
+	});
+});
+
+describe('el respaldo en vCard', () => {
+	test('una cuenta con todos sus contactos en la papelera igual se respalda', async () => {
+		saveTrash(addToTrash([], ANA, Date.now()));
+		answerCommand('listar_cuentas', () => [
+			{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: false },
+		]);
+		answerCommand('contactos_de_la_cuenta', () => ({ libretas: [], contactos: [ANA], fallos: [] }));
+		answerCommand('plugin:dialog|save', () => '/tmp/contactos.vcf');
+		mounted = mount(AddressBookView, {
+			attachTo: document.body.appendChild(document.createElement('div')),
+		});
+		await flushPromises();
+
+		const boton = document.body.querySelector<HTMLElement>('[data-testid="export-vcf"]');
+		expect(boton).not.toBeNull();
+		boton?.click();
+		await flushPromises();
+
+		const exportado = invokedCommands.find((c) => c.command === 'exportar_vcf');
+		expect(exportado?.args).toMatchObject({ accountId: 'a1', ruta: '/tmp/contactos.vcf' });
+	});
+	describe('con dos cuentas', () => {
+		const CARLA = emptyContact({
+			name: 'Carla Gómez',
+			sort_key: 'Gómez, Carla',
+			url: 'store:a2:/dav/book/carla.vcf',
+		});
+
+		async function dosCuentas(rutaPorCuenta: (accountId: unknown) => string | null) {
+			answerCommand('listar_cuentas', () => [
+				{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: false },
+				{ id: 'a2', nombre: 'carla@otra.ejemplo.com', necesita_reconectarse: false },
+			]);
+			answerCommand('contactos_de_la_cuenta', (args) => ({
+				libretas: [],
+				contactos: args?.accountId === 'a1' ? [ANA] : [CARLA],
+				fallos: [],
+			}));
+			// Cada diálogo es de una cuenta, en el orden en que se recorren.
+			const cuentas = ['a1', 'a2'];
+			answerCommand('plugin:dialog|save', () => rutaPorCuenta(cuentas.shift()));
+			mounted = mount(AddressBookView, {
+				attachTo: document.body.appendChild(document.createElement('div')),
+			});
+			await flushPromises();
+			document.body.querySelector<HTMLElement>('[data-testid="export-vcf"]')?.click();
+			await flushPromises();
+		}
+
+		const exportadas = () =>
+			invokedCommands.filter((c) => c.command === 'exportar_vcf').map((c) => c.args?.accountId);
+
+		test('si el programa rechaza la primera cuenta, la segunda igual se respalda y el aviso dice cuál falló', async () => {
+			answerCommand('exportar_vcf', (args) => {
+				if (args?.accountId === 'a1') throw 'export-too-large';
+			});
+
+			await dosCuentas((accountId) => `/tmp/${accountId}.vcf`);
+
+			expect(exportadas()).toEqual(['a1', 'a2']);
+			const aviso = document.body.textContent ?? '';
+			expect(aviso).toContain('ana@nube.ejemplo.com');
+			expect(aviso).not.toContain('carla@otra.ejemplo.com:');
+		});
+
+		test('si se cancela el diálogo de la primera cuenta, la segunda igual se respalda', async () => {
+			answerCommand('exportar_vcf', () => undefined);
+
+			await dosCuentas((accountId) => (accountId === 'a1' ? null : `/tmp/${accountId}.vcf`));
+
+			expect(exportadas()).toEqual(['a2']);
+		});
 	});
 });

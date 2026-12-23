@@ -228,6 +228,14 @@ function removeContact(contact: Contact) {
 
 /** El diálogo de la papelera (vasak-contacts#9). */
 const trashOpen = ref(false);
+/**
+ * Mientras una purga o un vaciado de la papelera está en curso. Desactiva las
+ * acciones del diálogo (ver su prop `busy`): con un borrado real en vuelo,
+ * restaurar otro contacto cuya purga ya salió lo perdería igual. Se prende antes
+ * del primer `await` —el `emit` del diálogo llama a estos manejadores en el acto—,
+ * así no queda ni un instante en el que se pueda restaurar durante la operación.
+ */
+const trashBusy = ref(false);
 
 function openTrash() {
 	trashOpen.value = true;
@@ -240,14 +248,24 @@ function onRestore(key: string) {
 
 /** Purga un contacto de la papelera (borrado real); si no se pudo, lo dice. */
 async function onPurge(contact: Contact) {
-	const error = await purgeFromTrash(contact);
-	actionNotice.value = error ? writeErrorText(error) : '';
+	trashBusy.value = true;
+	try {
+		const error = await purgeFromTrash(contact);
+		actionNotice.value = error ? writeErrorText(error) : '';
+	} finally {
+		trashBusy.value = false;
+	}
 }
 
 /** Vacía la papelera (purga todo); si alguno no se pudo, lo dice. */
 async function onEmptyTrash() {
-	const error = await emptyTrash();
-	actionNotice.value = error ? writeErrorText(error) : '';
+	trashBusy.value = true;
+	try {
+		const error = await emptyTrash();
+		actionNotice.value = error ? writeErrorText(error) : '';
+	} finally {
+		trashBusy.value = false;
+	}
 }
 
 /** Mientras se exporta: desactiva el botón para no abrir dos diálogos. */
@@ -285,45 +303,78 @@ async function exportarCsv() {
 }
 
 /**
+ * Las cuentas que tienen contactos guardados en el almacén: lo que se puede
+ * respaldar en vCard. Se mira lo **guardado**, no lo que se ve: el respaldo lee
+ * las tarjetas crudas de la cuenta entera, así que una cuenta cuyos contactos
+ * están todos en la papelera —o todos filtrados por la búsqueda— igual se puede y
+ * se debe respaldar; esconder una cuenta de su propio respaldo justo por tener
+ * todo en la papelera dejaría sin copia a contactos que siguen existiendo. Los
+ * resultados efímeros de la búsqueda en el servidor (`from_server`) no cuentan: no
+ * hay nada guardado que respaldar por ellos.
+ */
+const cuentasRespaldables = computed(() => [
+	...new Set(contactos.value.filter((c) => !c.from_server).map((c) => c.account_id)),
+]);
+
+/** El texto, en el idioma de la sesión, para una marca de error del respaldo. */
+function mensajeExportVcf(marca: string): string {
+	return marca === 'export-no-contacts'
+		? t('exportar.sinContactos')
+		: marca === 'export-too-large'
+			? t('exportar.demasiado')
+			: interpolar(t('exportar.error'), marca);
+}
+
+/**
  * Exporta a vCard (`exportar_vcf`). A diferencia del CSV no sale «lo que se ve»:
  * el programa lee las tarjetas crudas del almacén, por cuenta. Se exporta cada
- * cuenta que tiene contactos a la vista (casi siempre una), con su diálogo, y
- * con `addressBookId` vacío = toda la cuenta.
+ * cuenta con contactos guardados (`cuentasRespaldables`, casi siempre una), con su
+ * diálogo, y con `addressBookId` vacío = toda la cuenta.
+ *
+ * Cada cuenta es **independiente**: cancelar el diálogo de una, o que el programa
+ * la rechace (p. ej. `export-too-large`), saltea sólo esa cuenta y sigue con las
+ * demás. Sin esto, una cuenta primera que fallaba o se cancelaba dejaba sin
+ * respaldo a las que venían atrás, y no había forma de respaldar una salteando
+ * otra. Los motivos de las que fallaron se juntan en un solo aviso al final.
  */
 async function exportarVcf() {
-	if (exporting.value || visibles.value.length === 0) {
+	const accountIds = cuentasRespaldables.value;
+	if (exporting.value || accountIds.length === 0) {
 		return;
 	}
+	const varias = accountIds.length > 1;
 	exporting.value = true;
 	actionNotice.value = '';
+	const errores: string[] = [];
 	try {
-		const accountIds = [...new Set(visibles.value.map((c) => c.account_id))];
 		for (const accountId of accountIds) {
 			// Con varias cuentas, cada diálogo propone un nombre propio para que no
 			// se pisen entre sí; el nombre se limpia de lo que un archivo no admite.
 			const nombre = cuentas.value.find((cuenta) => cuenta.id === accountId)?.nombre ?? accountId;
 			const seguro = nombre.replace(/[^\p{L}\p{N}._@-]+/gu, '_').slice(0, 60);
-			const ruta = await save({
-				title: accountIds.length > 1 ? nombre : undefined,
-				defaultPath: accountIds.length > 1 ? `contactos-${seguro}.vcf` : 'contactos.vcf',
-				filters: [{ name: 'vCard', extensions: ['vcf'] }],
-			});
-			if (!ruta) {
-				return;
+			try {
+				const ruta = await save({
+					title: varias ? nombre : undefined,
+					defaultPath: varias ? `contactos-${seguro}.vcf` : 'contactos.vcf',
+					filters: [{ name: 'vCard', extensions: ['vcf'] }],
+				});
+				// Cancelar este diálogo saltea sólo esta cuenta, no corta el resto: así
+				// se puede respaldar una cuenta y saltear otra.
+				if (!ruta) {
+					continue;
+				}
+				await invoke('exportar_vcf', { ruta, accountId, addressBookId: '' });
+			} catch (e) {
+				// Una cuenta que falla no corta a las demás; con varias, se dice cuál.
+				const texto = mensajeExportVcf(String(e));
+				errores.push(varias ? `${nombre}: ${texto}` : texto);
 			}
-			await invoke('exportar_vcf', { ruta, accountId, addressBookId: '' });
 		}
-	} catch (e) {
-		// Marcas estables del programa: el texto lo pone la ventana, en el idioma de la sesión.
-		const marca = String(e);
-		actionNotice.value =
-			marca === 'export-no-contacts'
-				? t('exportar.sinContactos')
-				: marca === 'export-too-large'
-					? t('exportar.demasiado')
-					: interpolar(t('exportar.error'), marca);
 	} finally {
 		exporting.value = false;
+	}
+	if (errores.length > 0) {
+		actionNotice.value = errores.join(' · ');
 	}
 }
 
@@ -558,9 +609,11 @@ onMounted(async () => {
         :title="t('exportar.csv')"
         v-bind="{ 'data-testid': 'export-csv' }"
         @click="exportarCsv()" />
-      <!-- Exportar a vCard la cuenta de lo que se está viendo. -->
+      <!-- Respaldar en vCard las cuentas con contactos guardados. A diferencia del
+           CSV, no es «lo que se ve»: respalda la cuenta entera, así que sale
+           mientras haya algo guardado, aunque esté todo en la papelera o filtrado. -->
       <ActionButton
-        v-if="!sinPermiso && visibles.length > 0"
+        v-if="!sinPermiso && cuentasRespaldables.length > 0"
         variant="ghost"
         label=""
         icon="document-save-as"
@@ -808,6 +861,7 @@ onMounted(async () => {
     <TrashDialog
       v-model:open="trashOpen"
       :trashed="trashedContacts"
+      :busy="trashBusy"
       @restore="onRestore"
       @purge="onPurge"
       @empty="onEmptyTrash" />

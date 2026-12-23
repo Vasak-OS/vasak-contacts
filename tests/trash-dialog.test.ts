@@ -71,3 +71,44 @@ describe('purgar desde el diálogo de la papelera', () => {
 		expect(wrapper.emitted('purge')).toBeUndefined();
 	});
 });
+
+describe('con una purga o un vaciado en curso (busy)', () => {
+	async function abrir(busy?: boolean) {
+		wrapper = mount(TrashDialog, {
+			attachTo: document.body.appendChild(document.createElement('div')),
+			props: { open: true, trashed: [{ contact: ana('A'), deletedAt: Date.now() }], busy },
+		});
+		await flushPromises();
+	}
+
+	const boton = (testid: string) =>
+		document.body.querySelector<HTMLButtonElement>(`[data-testid="${testid}"]`);
+
+	test('restaurar, purgar y vaciar quedan deshabilitados y no emiten nada', async () => {
+		await abrir(true);
+
+		for (const id of ['trash-restore', 'trash-purge', 'trash-empty']) {
+			expect(boton(id)?.disabled).toBe(true);
+			click(id);
+		}
+		await flushPromises();
+
+		expect(wrapper?.emitted('restore')).toBeUndefined();
+		// Ni siquiera se abrió la confirmación de purgar o vaciar.
+		expect(document.body.querySelector('[data-testid="trash-purge-confirm"]')).toBeNull();
+		expect(wrapper?.emitted('purge')).toBeUndefined();
+		expect(wrapper?.emitted('empty')).toBeUndefined();
+	});
+
+	test('sin busy, las tres acciones están habilitadas y restaurar emite', async () => {
+		await abrir();
+
+		for (const id of ['trash-restore', 'trash-purge', 'trash-empty']) {
+			expect(boton(id)?.disabled).toBe(false);
+		}
+		click('trash-restore');
+		await flushPromises();
+
+		expect(wrapper?.emitted('restore')).toEqual([['store:a1:https://x/ana.vcf']]);
+	});
+});
