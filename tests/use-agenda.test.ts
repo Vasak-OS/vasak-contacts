@@ -17,6 +17,7 @@ import { type EffectScope, effectScope } from 'vue';
 import { useAgenda } from '@/composables/use-agenda';
 import { emptyContact } from '@/tools/address-book';
 import { bookKey, loadHiddenBooks } from '@/tools/library-filter';
+import { loadTrash, saveTrash, type TrashEntry, trashKey } from '@/tools/trash';
 import { REASK_LIMIT, STORE_PERMISSION_DENIED } from '@/tools/store-permission';
 import AddressBookView from '@/views/AddressBookView.vue';
 import { answerCommand, emit, invokedCommands, listenerCount, olvidarTodo } from './dobles';
@@ -37,6 +38,14 @@ const BRUNO = emptyContact({
 	sort_key: 'Álvarez, Bruno',
 	url: 'store:a2:https://x/bruno.vcf',
 });
+
+/** Un día en milisegundos, para fechar borrados viejos. */
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Una entrada de papelera para un contacto, borrada en `deletedAt`. */
+function trashEntry(c: ReturnType<typeof emptyContact>, deletedAt: number): TrashEntry {
+	return { key: trashKey(c), name: c.name, accountId: c.account_id || 'a1', addressBookId: c.address_book_id, deletedAt };
+}
 
 const ACCOUNTS = [
 	{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: false },
@@ -516,53 +525,349 @@ describe('crear, editar y borrar', () => {
 		expect(error).toContain('store-permission-denied');
 	});
 
-	test('deleteContact saca el contacto y manda el número local y el ETag', async () => {
+	test('deleteContact es un borrado suave: no invoca delete_contact y lo manda a la papelera', async () => {
 		answerAccounts({ a1: [ANA_LOCAL] });
-		const { contactos, cargar, deleteContact, elegir, elegido } = agenda();
+		const { contactos, cargar, deleteContact, elegir, elegido, visibles, trashedContacts } = agenda();
 		await cargar();
 		const ana = contactos.value[0];
 		elegir(ana);
-		// Al borrar, el almacén ya no lo devuelve.
-		answerAccounts({ a1: [] });
-		answerCommand('delete_contact', () => undefined);
 		invokedCommands.length = 0;
 
-		const error = await deleteContact(ana);
+		const error = deleteContact(ana);
 
 		expect(error).toBeNull();
-		const borrar = invokedCommands.find((c) => c.command === 'delete_contact');
-		expect(borrar?.args).toEqual({ accountId: 'a1', contactId: '7', ifMatch: '' });
-		// Se fue de la lista y, como estaba abierto, se cerró.
-		expect(contactos.value).toHaveLength(0);
+		// Nada se escribe en el almacén: no hay nada que sincronizar al servidor.
+		expect(commands()).not.toContain('delete_contact');
+		// Sale de la lista y, como estaba abierto, se cierra.
+		expect(visibles.value).toHaveLength(0);
 		expect(elegido.value).toBeNull();
+		// Sigue en el almacén crudo y aparece en la papelera.
+		expect(contactos.value).toHaveLength(1);
+		expect(trashedContacts.value.map((t) => t.contact.name)).toEqual(['Ana Pérez']);
 	});
 
 	test('deleteContact no hace nada sin número local', async () => {
 		answerAccounts({ a1: [ANA] });
-		const { contactos, cargar, deleteContact } = agenda();
+		const { contactos, cargar, deleteContact, visibles, trashedContacts } = agenda();
 		await cargar();
 		invokedCommands.length = 0;
 
-		const error = await deleteContact(contactos.value[0]);
+		const error = deleteContact(contactos.value[0]);
 
 		expect(error).toBe('no-store-id');
 		expect(commands()).not.toContain('delete_contact');
+		expect(visibles.value).toHaveLength(1);
+		expect(trashedContacts.value).toHaveLength(0);
 	});
 
-	test('deleteContact restaura y avisa cuando el almacén falla', async () => {
+	test('lo que está en la papelera sigue oculto en una agenda nueva (se persiste)', async () => {
 		answerAccounts({ a1: [ANA_LOCAL] });
-		const { contactos, cargar, deleteContact } = agenda();
+		const primera = agenda();
+		await primera.cargar();
+		primera.deleteContact(primera.contactos.value[0]);
+		scope?.stop();
+
+		const segunda = agenda();
+		await segunda.cargar();
+
+		expect(segunda.visibles.value).toHaveLength(0);
+		expect(segunda.trashedContacts.value).toHaveLength(1);
+	});
+
+	test('restoreFromTrash lo devuelve a la lista y lo saca de la papelera', async () => {
+		answerAccounts({ a1: [ANA_LOCAL] });
+		const { contactos, cargar, deleteContact, restoreFromTrash, visibles, trashedContacts } = agenda();
 		await cargar();
 		const ana = contactos.value[0];
+		deleteContact(ana);
+		invokedCommands.length = 0;
+
+		restoreFromTrash(trashedContacts.value[0].contact.url);
+
+		expect(visibles.value.map((c) => c.name)).toEqual(['Ana Pérez']);
+		expect(trashedContacts.value).toHaveLength(0);
+		expect(commands()).not.toContain('delete_contact');
+	});
+
+	test('purgeFromTrash hace el borrado real con el número local y el ETag, y lo suelta', async () => {
+		answerAccounts({ a1: [ANA_LOCAL] });
+		const { contactos, cargar, deleteContact, purgeFromTrash, trashedContacts } = agenda();
+		await cargar();
+		const ana = contactos.value[0];
+		deleteContact(ana);
+		// Al purgar, el almacén ya no lo devuelve.
+		answerAccounts({ a1: [] });
+		answerCommand('delete_contact', () => undefined);
+		invokedCommands.length = 0;
+
+		const error = await purgeFromTrash(ana);
+
+		expect(error).toBeNull();
+		const borrar = invokedCommands.find((c) => c.command === 'delete_contact');
+		expect(borrar?.args).toEqual({ accountId: 'a1', contactId: '7', ifMatch: '' });
+		expect(trashedContacts.value).toHaveLength(0);
+		expect(contactos.value).toHaveLength(0);
+	});
+
+	test('purgeFromTrash avisa y deja la entrada en la papelera si el almacén falla', async () => {
+		answerAccounts({ a1: [ANA_LOCAL] });
+		const { contactos, cargar, deleteContact, purgeFromTrash, trashedContacts } = agenda();
+		await cargar();
+		const ana = contactos.value[0];
+		deleteContact(ana);
 		answerCommand('delete_contact', () => {
 			throw new Error('el bus se cortó');
 		});
 
-		const error = await deleteContact(ana);
+		const error = await purgeFromTrash(ana);
 
 		expect(error).toContain('el bus se cortó');
-		// No se pudo borrar: el contacto sigue en la lista.
-		expect(contactos.value.map((c) => c.name)).toEqual(['Ana Pérez']);
+		expect(trashedContacts.value.map((t) => t.contact.name)).toEqual(['Ana Pérez']);
+	});
+
+	test('purgeFromTrash de un huérfano sólo suelta la entrada, sin invocar', async () => {
+		answerAccounts({ a1: [ANA_LOCAL] });
+		const { contactos, cargar, deleteContact, purgeFromTrash } = agenda();
+		await cargar();
+		const ana = contactos.value[0];
+		deleteContact(ana);
+		invokedCommands.length = 0;
+
+		const error = await purgeFromTrash({ ...ana, store_id: '' });
+
+		expect(error).toBeNull();
+		expect(commands()).not.toContain('delete_contact');
+		expect(loadTrash()).toHaveLength(0);
+	});
+
+	test('emptyTrash borra de verdad cada contacto de la papelera y la vacía', async () => {
+		const BEA = emptyContact({
+			name: 'Bea Gómez',
+			sort_key: 'Gómez, Bea',
+			url: 'store:a1:https://x/bea.vcf',
+			store_id: '8',
+			address_book_id: '1',
+		});
+		answerAccounts({ a1: [ANA_LOCAL, BEA] });
+		const { contactos, cargar, deleteContact, emptyTrash, trashedContacts } = agenda();
+		await cargar();
+		for (const c of [...contactos.value]) deleteContact(c);
+		answerAccounts({ a1: [] });
+		answerCommand('delete_contact', () => undefined);
+		invokedCommands.length = 0;
+
+		const error = await emptyTrash();
+
+		expect(error).toBeNull();
+		const borrados = invokedCommands
+			.filter((c) => c.command === 'delete_contact')
+			.map((c) => (c.args as { contactId: string }).contactId)
+			.sort();
+		expect(borrados).toEqual(['7', '8']);
+		expect(trashedContacts.value).toHaveLength(0);
+		expect(loadTrash()).toHaveLength(0);
+	});
+
+	test('emptyTrash conserva el que falla y devuelve el error', async () => {
+		answerAccounts({ a1: [ANA_LOCAL] });
+		const { contactos, cargar, deleteContact, emptyTrash } = agenda();
+		await cargar();
+		deleteContact(contactos.value[0]);
+		answerCommand('delete_contact', () => {
+			throw new Error('no se pudo');
+		});
+
+		const error = await emptyTrash();
+
+		expect(error).toContain('no se pudo');
+		expect(loadTrash()).toHaveLength(1);
+	});
+
+	test('purgeExpired purga de verdad lo que pasó los 30 días y deja lo reciente', async () => {
+		const VIEJA = emptyContact({
+			name: 'Vieja Borrada',
+			sort_key: 'Borrada, Vieja',
+			url: 'store:a1:https://x/vieja.vcf',
+			store_id: '9',
+			address_book_id: '1',
+		});
+		answerAccounts({ a1: [ANA_LOCAL, VIEJA] });
+		const ahora = Date.now();
+		saveTrash([
+			trashEntry(VIEJA, ahora - 31 * DAY),
+			trashEntry(ANA_LOCAL, ahora - 2 * DAY),
+		]);
+		const { cargar, purgeExpired, trashedContacts } = agenda();
+		await cargar();
+		answerCommand('delete_contact', () => undefined);
+		invokedCommands.length = 0;
+
+		await purgeExpired();
+
+		const borrados = invokedCommands.filter((c) => c.command === 'delete_contact');
+		expect(borrados.map((c) => c.args)).toEqual([{ accountId: 'a1', contactId: '9', ifMatch: '' }]);
+		expect(trashedContacts.value.map((t) => t.contact.name)).toEqual(['Ana Pérez']);
+	});
+
+	test('purgeExpired limpia un huérfano sin invocar nada', async () => {
+		answerAccounts({ a1: [] });
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, purgeExpired } = agenda();
+		await cargar();
+		invokedCommands.length = 0;
+
+		await purgeExpired();
+
+		expect(commands()).not.toContain('delete_contact');
+		expect(loadTrash()).toHaveLength(0);
+	});
+
+	/** Respuestas propias: a1 se lee bien o no según `a1Lee`. */
+	function answerA1(contactos: ReturnType<typeof emptyContact>[], a1Lee: boolean) {
+		answerCommand('listar_cuentas', () => [
+			{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: !a1Lee },
+		]);
+		answerCommand('contactos_de_la_cuenta', () => ({ libretas: [], contactos, fallos: [] }));
+	}
+
+	test('un huérfano de una cuenta leída bien se suelta sin invocar nada (purgeExpired)', async () => {
+		answerA1([], true);
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, purgeExpired } = agenda();
+		await cargar();
+		invokedCommands.length = 0;
+
+		await purgeExpired();
+
+		expect(commands()).not.toContain('delete_contact');
+		expect(loadTrash()).toHaveLength(0);
+	});
+
+	test('un contacto ausente de una cuenta que no se leyó conserva su marca (purgeExpired)', async () => {
+		answerA1([], false);
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, purgeExpired } = agenda();
+		await cargar();
+
+		await purgeExpired();
+
+		expect(loadTrash().map((e) => e.name)).toEqual(['Ana Pérez']);
+	});
+
+	test('si la lectura de la cuenta falla, la marca sigue y el contacto no reaparece (purgeExpired)', async () => {
+		answerCommand('listar_cuentas', () => [
+			{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: false },
+		]);
+		answerCommand('contactos_de_la_cuenta', () => {
+			throw new Error('sin red');
+		});
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, purgeExpired, cuentas, visibles } = agenda();
+		await cargar();
+		expect(cuentas.value).toHaveLength(1);
+
+		await purgeExpired();
+		expect(loadTrash()).toHaveLength(1);
+
+		// La cuenta vuelve: el contacto sigue oculto.
+		answerA1([ANA_LOCAL], true);
+		await cargar();
+		expect(visibles.value).toHaveLength(0);
+	});
+
+	test('emptyTrash no suelta la marca de un ausente de una cuenta que no se leyó', async () => {
+		answerA1([], false);
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, emptyTrash } = agenda();
+		await cargar();
+		invokedCommands.length = 0;
+
+		const error = await emptyTrash();
+
+		expect(error).toBeNull();
+		expect(commands()).not.toContain('delete_contact');
+		expect(loadTrash().map((e) => e.name)).toEqual(['Ana Pérez']);
+	});
+
+	test('emptyTrash suelta el huérfano de una cuenta leída bien', async () => {
+		answerA1([], true);
+		saveTrash([trashEntry(ANA_LOCAL, Date.now() - DAY)]);
+		const { cargar, emptyTrash } = agenda();
+		await cargar();
+
+		await emptyTrash();
+
+		expect(loadTrash()).toHaveLength(0);
+	});
+
+	test('emptyTrash no borra al que se restauró mientras esperaba el borrado de otro', async () => {
+		const BRUNO_LOCAL = emptyContact({
+			name: 'Bruno Álvarez',
+			sort_key: 'Álvarez, Bruno',
+			url: 'store:a1:https://x/bruno.vcf',
+			store_id: '8',
+			address_book_id: '1',
+		});
+		answerAccounts({ a1: [ANA_LOCAL, BRUNO_LOCAL] });
+		const { contactos, cargar, deleteContact, emptyTrash, restoreFromTrash, visibles, trashedContacts } =
+			agenda();
+		await cargar();
+		for (const c of [...contactos.value]) deleteContact(c);
+		// Al borrar a Ana, la persona restaura a Bruno.
+		answerCommand('delete_contact', (args) => {
+			if ((args as { contactId: string }).contactId === '7') {
+				restoreFromTrash('store:a1:https://x/bruno.vcf');
+				// El almacén ya no devuelve a Ana, que acaba de borrarse.
+				answerAccounts({ a1: [BRUNO_LOCAL] });
+			}
+			return undefined;
+		});
+		invokedCommands.length = 0;
+
+		await emptyTrash();
+
+		const borrados = invokedCommands
+			.filter((c) => c.command === 'delete_contact')
+			.map((c) => (c.args as { contactId: string }).contactId);
+		expect(borrados).toEqual(['7']);
+		expect(visibles.value.map((c) => c.name)).toEqual(['Bruno Álvarez']);
+		expect(trashedContacts.value).toHaveLength(0);
+	});
+
+	test('contactosActivos no incluye a los de la papelera, pero contactos sí', async () => {
+		answerAccounts({ a1: [ANA_LOCAL, BRUNO] });
+		const { contactos, contactosActivos, cargar, deleteContact } = agenda();
+		await cargar();
+
+		deleteContact(contactos.value.find((c) => c.name === 'Ana Pérez') as typeof ANA_LOCAL);
+
+		expect(contactosActivos.value.map((c) => c.name)).toEqual(['Bruno Álvarez']);
+		expect(contactos.value.map((c) => c.name).sort()).toEqual(['Ana Pérez', 'Bruno Álvarez']);
+	});
+
+	test('un contacto en la papelera no cuenta como posible repetido', async () => {
+		const mail = [{ label: '', value: 'ana@x.com' }];
+		const A1 = emptyContact({
+			name: 'Ana Pérez',
+			sort_key: 'Pérez, Ana',
+			url: 'store:a1:https://x/ana1.vcf',
+			store_id: '1',
+			emails: mail,
+		});
+		const A2 = emptyContact({
+			name: 'Ana Perez',
+			sort_key: 'Perez, Ana',
+			url: 'store:a2:https://x/ana2.vcf',
+			emails: mail,
+		});
+		answerAccounts({ a1: [A1], a2: [A2] });
+		const { cargar, duplicateCount, deleteContact, contactos } = agenda();
+		await cargar();
+		expect(duplicateCount.value).toBe(2);
+
+		deleteContact(contactos.value.find((c) => c.store_id === '1') as typeof A1);
+
+		expect(duplicateCount.value).toBe(0);
 	});
 });
 

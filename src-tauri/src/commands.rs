@@ -909,6 +909,75 @@ mod tests {
         assert_eq!(nombres, ["Ana", "Beto", "Carla"]);
     }
 
+    /// El respaldo de un libro completo es fiel: exportar y volver a leer
+    /// devuelve **todas** las tarjetas, en el mismo orden, con lo que importa
+    /// (nombre con acentos y emoji, foto, cumpleaños, direcciones, nota plegada).
+    /// Es la garantía de que «exportar vCard» sirve de respaldo (vasak-contacts#9).
+    #[test]
+    fn el_respaldo_de_un_libro_completo_vuelve_entero_y_en_orden() {
+        // JPEG mínimo (cabecera) en base64, plegado en dos renglones.
+        let foto = "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQEASABI\n AAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsK";
+        let ana = format!(
+            "BEGIN:VCARD\nVERSION:3.0\nUID:ana\nFN:Ana María Pérez 🌻\nN:Pérez;Ana María;;;\n\
+             BDAY:1990-05-17\n{foto}\n\
+             ADR;TYPE=HOME:;;Av. Corrientes 1234;Ciudad de Buenos Aires;CABA;C1043;Argentina\n\
+             ADR;TYPE=WORK:;;Calle Ñandú 5;Rosario;Santa Fe;S2000;Argentina\n\
+             NOTE:Primera línea\\nsegunda línea con coma\\, y punto y coma\\;\n \
+             plegada\nEND:VCARD"
+        );
+        let beto = "BEGIN:VCARD\nVERSION:3.0\nUID:beto\nFN:Beto Ñandú\nN:Ñandú;Beto;;;\n\
+                    BDAY:1985-12-01\nADR;TYPE=HOME:;;Pasaje #9;Córdoba;Córdoba;5000;Argentina\nEND:VCARD"
+            .to_string();
+        let carla = "BEGIN:VCARD\nVERSION:3.0\nUID:carla\nFN:李小龍 Carla\nN:;Carla;;;\nEND:VCARD"
+            .to_string();
+        let entradas = vec![ana, beto, carla];
+
+        let vcf = ensamblar_vcf(&entradas);
+        let tarjetas = crate::vcard::split_cards(&vcf);
+        assert_eq!(tarjetas.len(), 3, "vuelven todas las tarjetas");
+        let contactos: Vec<crate::vcard::Contact> = tarjetas
+            .iter()
+            .map(|t| crate::vcard::contact_from(t, "u").expect("cada tarjeta se lee"))
+            .collect();
+
+        let nombres: Vec<&str> = contactos.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            nombres,
+            ["Ana María Pérez 🌻", "Beto Ñandú", "李小龍 Carla"]
+        );
+
+        let ana = &contactos[0];
+        assert!(
+            ana.photo.starts_with("data:image/"),
+            "la foto sobrevive: {}",
+            ana.photo
+        );
+        assert!(ana.photo.contains(
+            "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsK"
+        ));
+        let cumple = ana.birthday.as_ref().expect("el cumpleaños sobrevive");
+        assert_eq!(
+            (cumple.year, cumple.month, cumple.day),
+            (Some(1990), Some(5), Some(17))
+        );
+        assert_eq!(ana.addresses.len(), 2, "las dos direcciones");
+        assert_eq!(ana.addresses[0].street, "Av. Corrientes 1234");
+        assert_eq!(ana.addresses[1].street, "Calle Ñandú 5");
+        assert_eq!(ana.addresses[1].locality, "Rosario");
+        assert!(ana
+            .notes
+            .contains("segunda línea con coma, y punto y coma;plegada"));
+
+        let beto = &contactos[1];
+        assert_eq!(beto.addresses[0].street, "Pasaje #9");
+        let cumple = beto.birthday.as_ref().expect("cumpleaños de Beto");
+        assert_eq!(
+            (cumple.year, cumple.month, cumple.day),
+            (Some(1985), Some(12), Some(1))
+        );
+        assert!(contactos[2].photo.is_empty() && contactos[2].birthday.is_none());
+    }
+
     /// Una tarjeta con finales `\r` solos (Mac viejo) se conserva. Con una
     /// normalización ingenua (`split('\n')`) queda en una sola línea, no
     /// matchea `BEGIN:VCARD` y se pierde en silencio.

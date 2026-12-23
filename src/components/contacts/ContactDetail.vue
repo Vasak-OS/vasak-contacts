@@ -801,10 +801,10 @@ const kindLabel = computed(() => {
     </div>
     </RevealTransition>
 
-    <!-- Confirmar el borrado: es irreversible del lado de la ventana —después
-         lo encola el almacén hacia el servidor—, así que se pregunta antes. El
-         diálogo flota dentro de la ventana, así que es opaco (lo pone
-         `DialogContent`). -->
+    <!-- Confirmar el paso a la papelera: es un borrado **suave** y reversible
+         (vasak-contacts#9) —se restaura desde la papelera y no toca el servidor
+         hasta purgarlo—, así que no asusta, sólo confirma. El diálogo flota
+         dentro de la ventana, así que es opaco (lo pone `DialogContent`). -->
     <Dialog v-model:open="confirmingDelete">
       <DialogContent size="sm">
         <DialogHeader>
@@ -820,7 +820,7 @@ const kindLabel = computed(() => {
             variant="secondary"
             :label="t('form.cancel')"
             @click="confirmingDelete = false" />
-          <ActionButton variant="danger" :label="t('form.delete')" @click="confirmDelete" />
+          <ActionButton variant="primary" :label="t('form.moveToTrash')" @click="confirmDelete" />
         </DialogFooter>
       </DialogContent>
     </Dialog>

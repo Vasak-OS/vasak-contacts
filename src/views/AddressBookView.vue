@@ -21,6 +21,7 @@ import ImportDialog from '@/components/contacts/ImportDialog.vue';
 import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
 import ScanDialog from '@/components/contacts/ScanDialog.vue';
+import TrashDialog from '@/components/contacts/TrashDialog.vue';
 import { useAgenda } from '@/composables/use-agenda';
 import { useNarrowRow } from '@/composables/use-narrow-row';
 import { useOwnCard } from '@/composables/use-own-card';
@@ -37,6 +38,7 @@ const { t, locale } = useI18n();
 const {
 	cuentas,
 	contactos,
+	contactosActivos,
 	visibles,
 	elegido,
 	consulta,
@@ -51,6 +53,11 @@ const {
 	saveContact,
 	importContacts,
 	deleteContact,
+	trashedContacts,
+	restoreFromTrash,
+	purgeFromTrash,
+	emptyTrash,
+	purgeExpired,
 	getConflict,
 	resolveConflict,
 	elegir,
@@ -208,9 +215,38 @@ async function submitForm(payload: {
 	}
 }
 
-/** Borra un contacto ya confirmado; si no se pudo, lo dice. */
-async function removeContact(contact: Contact) {
-	const error = await deleteContact(contact);
+/**
+ * Manda un contacto a la papelera, ya confirmado. Es un borrado **suave** y
+ * reversible: se restaura o se purga desde la papelera. `deleteContact` no toca
+ * el almacén, así que no puede fallar más que por no tener un contacto del
+ * almacén que esconder (`no-store-id`).
+ */
+function removeContact(contact: Contact) {
+	const error = deleteContact(contact);
+	actionNotice.value = error ? writeErrorText(error) : '';
+}
+
+/** El diálogo de la papelera (vasak-contacts#9). */
+const trashOpen = ref(false);
+
+function openTrash() {
+	trashOpen.value = true;
+}
+
+/** Restaura un contacto de la papelera: vuelve a la agenda intacto. */
+function onRestore(key: string) {
+	restoreFromTrash(key);
+}
+
+/** Purga un contacto de la papelera (borrado real); si no se pudo, lo dice. */
+async function onPurge(contact: Contact) {
+	const error = await purgeFromTrash(contact);
+	actionNotice.value = error ? writeErrorText(error) : '';
+}
+
+/** Vacía la papelera (purga todo); si alguno no se pudo, lo dice. */
+async function onEmptyTrash() {
+	const error = await emptyTrash();
 	actionNotice.value = error ? writeErrorText(error) : '';
 }
 
@@ -464,7 +500,12 @@ function select(contact: Contact) {
 	void go('detail');
 }
 
-onMounted(cargar);
+onMounted(async () => {
+	await cargar();
+	// Purga sola lo que pasó el plazo de la papelera y limpia los huérfanos, una
+	// vez que ya se sabe qué contactos siguen en el almacén.
+	await purgeExpired();
+});
 </script>
 
 <template>
@@ -572,6 +613,17 @@ onMounted(cargar);
         :title="t('scan.show')"
         v-bind="{ 'data-testid': 'scan-qr' }"
         @click="openScan()" />
+      <!-- La papelera (vasak-contacts#9): sólo cuando hay algo adentro. Desde
+           acá se restaura o se borra definitivo. -->
+      <ActionButton
+        v-if="!sinPermiso && trashedContacts.length > 0"
+        variant="ghost"
+        label=""
+        icon="user-trash"
+        :icon-alt="t('papelera.titulo')"
+        :title="t('papelera.titulo')"
+        v-bind="{ 'data-testid': 'open-trash' }"
+        @click="openTrash()" />
       <!-- `ghost`, como los tres botones de la ventana que tiene al lado: los
            cuatro son controles de la barra y se leen como un grupo. -->
       <ActionButton
@@ -686,7 +738,7 @@ onMounted(cargar);
       <ContactDetail
         :contact="elegido"
         :is-own="own.isOwn(elegido)"
-        :all-contacts="contactos"
+        :all-contacts="contactosActivos"
         :duplicate-group="elegido ? duplicateGroupOf(elegido) : []"
         :merge-members="elegido ? mergeMembersOf(elegido) : []"
         v-bind="{ 'data-pane': 'detail' }"
@@ -750,6 +802,15 @@ onMounted(cargar);
       :address-books="addressBooks"
       :importing="csvImportando"
       @submit="submitCsvImport" />
+
+    <!-- La papelera: los contactos borrados en suave, para restaurarlos o
+         borrarlos definitivo (vasak-contacts#9). Flota dentro de la ventana. -->
+    <TrashDialog
+      v-model:open="trashOpen"
+      :trashed="trashedContacts"
+      @restore="onRestore"
+      @purge="onPurge"
+      @empty="onEmptyTrash" />
 
     <!-- El código QR de una tarjeta, con las casillas de qué va. Flota dentro de
          la ventana, así que es opaco (lo pone `DialogContent`). -->
