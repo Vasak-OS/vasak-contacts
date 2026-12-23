@@ -38,6 +38,7 @@ const { t, locale } = useI18n();
 const {
 	cuentas,
 	contactos,
+	contactosActivos,
 	visibles,
 	elegido,
 	consulta,
@@ -737,7 +738,7 @@ onMounted(async () => {
       <ContactDetail
         :contact="elegido"
         :is-own="own.isOwn(elegido)"
-        :all-contacts="contactos"
+        :all-contacts="contactosActivos"
         :duplicate-group="elegido ? duplicateGroupOf(elegido) : []"
         :merge-members="elegido ? mergeMembersOf(elegido) : []"
         v-bind="{ 'data-pane': 'detail' }"

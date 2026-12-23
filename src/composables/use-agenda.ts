@@ -28,7 +28,6 @@ import {
 	addToTrash,
 	expiredKeys,
 	loadTrash,
-	orphanKeys,
 	removeFromTrash,
 	saveTrash,
 	type TrashedContact,
@@ -122,6 +121,14 @@ export function useAgenda(locale: () => string) {
 	 * `trash.ts`.
 	 */
 	const trash = ref(loadTrash());
+	/**
+	 * Las cuentas que la última carga pudo leer de verdad (el almacén contestó
+	 * con sus contactos). Una cuenta que hay que reconectar, o cuya lectura falló,
+	 * **no** entra: sus contactos faltan sin que estén borrados. Es lo que deja
+	 * distinguir un huérfano real —borrado en el servidor— de un contacto que
+	 * simplemente no se pudo leer esta vez, antes de soltar su marca de papelera.
+	 */
+	const cuentasLeidas = ref<Set<string>>(new Set());
 	/**
 	 * La agenda sin los de la papelera. Se filtra acá, sobre el origen, antes que
 	 * las fusiones y los filtros: un contacto en la papelera no aparece en ningún
@@ -247,6 +254,10 @@ export function useAgenda(locale: () => string) {
 		// después de traer los datos borraría justo lo que esta carga acaba de
 		// descubrir, y el aviso no llegaría a verse nunca.
 		const nuevosAvisos: string[] = [];
+		// Las cuentas que esta carga leyó de verdad, para la limpieza de huérfanos
+		// de la papelera: sólo se suelta una marca cuando una lectura buena
+		// confirma que el contacto ya no está.
+		const leidasAhora = new Set<string>();
 		// Si alguna cuenta chocó con el «no» del almacén. Se decide al final, para
 		// que un relee con permiso ya concedido lo apague solo.
 		let huboDenegacion = false;
@@ -287,6 +298,9 @@ export function useAgenda(locale: () => string) {
 						accountName: cuenta.nombre,
 						books: Array.isArray(lectura.libretas) ? lectura.libretas : [],
 					});
+					// La lectura de esta cuenta salió bien: lo que no esté en ella es
+					// un huérfano de verdad, no un contacto que no se pudo leer.
+					leidasAhora.add(cuenta.id);
 					nuevosAvisos.push(...lectura.fallos);
 				} catch (e) {
 					// El «no» del almacén no es un aviso por cuenta: es el mismo
@@ -307,6 +321,7 @@ export function useAgenda(locale: () => string) {
 				return;
 			}
 			contactos.value = juntados;
+			cuentasLeidas.value = leidasAhora;
 			addressBooks.value = collectAddressBooks(librosPorCuenta);
 
 			// El que estaba abierto se **reemplaza** por su versión nueva, no
@@ -327,6 +342,7 @@ export function useAgenda(locale: () => string) {
 			// simplemente no hay contactos que mostrar.
 			cuentas.value = [];
 			contactos.value = [];
+			cuentasLeidas.value = new Set();
 			addressBooks.value = [];
 			elegido.value = null;
 			nuevosAvisos.push(String(e));
@@ -492,41 +508,57 @@ export function useAgenda(locale: () => string) {
 		return null;
 	}
 
+	/** El contacto vivo de una clave, leído del almacén **ahora** (ETag fresco). */
+	function vivoDe(key: string): Contact | undefined {
+		return contactos.value.find((c) => trashKey(c) === key);
+	}
+
+	/**
+	 * Si una entrada de la papelera es un huérfano de verdad: su contacto no está
+	 * en el almacén **y** su cuenta se leyó bien en la última carga. Sin ese
+	 * segundo control, una cuenta que no cargó —hay que reconectarla, o su lectura
+	 * falló— haría pasar por huérfanos a todos sus contactos, y soltar su marca los
+	 * haría reaparecer sin restaurar cuando la cuenta vuelva. No se suelta una
+	 * marca sin una lectura buena que confirme que el contacto ya no está.
+	 */
+	function esHuerfano(entry: (typeof trash.value)[number]): boolean {
+		return cuentasLeidas.value.has(entry.accountId) && vivoDe(entry.key) === undefined;
+	}
+
 	/**
 	 * Purga sola las entradas que pasaron el plazo de la papelera
 	 * (`TRASH_TTL_DAYS`) y limpia las huérfanas —contactos borrados en el servidor
-	 * mientras estaban en la papelera, que ya no están en el almacén—. Se corre al
-	 * montar, después de la primera carga. Las expiradas que todavía están en el
-	 * almacén se borran de verdad; las que ya no están, sólo se sueltan.
+	 * mientras estaban en la papelera—. Se corre al montar, después de la primera
+	 * carga. Las expiradas que todavía están en el almacén se borran de verdad; las
+	 * huérfanas (confirmadas por una lectura buena de su cuenta) sólo se sueltan.
 	 */
 	async function purgeExpired() {
-		const vivos = new Map(contactos.value.map((c) => [trashKey(c), c] as const));
-		const aPurgar = new Set([
-			...expiredKeys(trash.value, Date.now()),
-			...orphanKeys(contactos.value, trash.value),
-		]);
-		if (aPurgar.size === 0) {
-			return;
-		}
+		const expiradas = new Set(expiredKeys(trash.value, Date.now()));
+		// A soltar sin borrar nada: huérfanas confirmadas (borradas en el servidor).
+		const soltar = new Set(trash.value.filter(esHuerfano).map((e) => e.key));
+		// A borrar de verdad: las expiradas que todavía están en el almacén.
+		const aBorrar = trash.value.filter((e) => expiradas.has(e.key) && vivoDe(e.key));
 		let huboBorradoReal = false;
-		for (const key of aPurgar) {
-			const vivo = vivos.get(key);
-			if (vivo?.store_id) {
-				try {
-					await invoke('delete_contact', {
-						accountId: vivo.account_id,
-						contactId: vivo.store_id,
-						ifMatch: vivo.etag,
-					});
-					huboBorradoReal = true;
-				} catch {
-					// Si no se pudo borrar una, se deja en la papelera y se
-					// reintenta la próxima vez; no corta a las demás.
-					aPurgar.delete(key);
-				}
+		for (const entry of aBorrar) {
+			const vivo = vivoDe(entry.key);
+			if (!vivo?.store_id) continue;
+			try {
+				await invoke('delete_contact', {
+					accountId: vivo.account_id,
+					contactId: vivo.store_id,
+					ifMatch: vivo.etag,
+				});
+				soltar.add(entry.key);
+				huboBorradoReal = true;
+			} catch {
+				// No se pudo borrar una: se deja en la papelera y se reintenta la
+				// próxima vez; no corta a las demás.
 			}
 		}
-		persistTrash(trash.value.filter((entry) => !aPurgar.has(entry.key)));
+		if (soltar.size === 0) {
+			return;
+		}
+		persistTrash(trash.value.filter((entry) => !soltar.has(entry.key)));
 		if (huboBorradoReal) {
 			await cargar();
 		}
@@ -534,17 +566,27 @@ export function useAgenda(locale: () => string) {
 
 	/**
 	 * Vacía la papelera: purga **todo** lo que hay, sin esperar al plazo. Los que
-	 * todavía están en el almacén se borran de verdad (y la sync propaga el
-	 * borrado al servidor); los huérfanos sólo se sueltan. Una entrada cuyo
+	 * todavía están en el almacén se borran de verdad (y la sync propaga el borrado
+	 * al servidor); los huérfanos confirmados sólo se sueltan. Una entrada cuyo
 	 * borrado falla se deja para reintentar. Devuelve el último error, o `null`.
+	 *
+	 * Trabaja contra el estado **actual** de la papelera, no contra una copia del
+	 * principio: si durante un borrado la persona restaura o borra otro contacto
+	 * —o el almacén relee—, lo que cambió no se pisa. Una entrada que ya no está en
+	 * la papelera cuando le toca el turno se saltea; sólo se sueltan las que se
+	 * procesaron.
 	 */
 	async function emptyTrash(): Promise<string | null> {
-		const vivos = new Map(contactos.value.map((c) => [trashKey(c), c] as const));
-		const conserva: typeof trash.value = [];
+		const objetivo = [...trash.value];
+		const procesadas = new Set<string>();
 		let huboBorradoReal = false;
 		let ultimoError: string | null = null;
-		for (const entry of trash.value) {
-			const vivo = vivos.get(entry.key);
+		for (const entry of objetivo) {
+			// Restaurada, purgada o re-borrada mientras esperábamos: no se toca.
+			if (!trash.value.some((e) => e.key === entry.key)) {
+				continue;
+			}
+			const vivo = vivoDe(entry.key);
 			if (vivo?.store_id) {
 				try {
 					await invoke('delete_contact', {
@@ -552,15 +594,19 @@ export function useAgenda(locale: () => string) {
 						contactId: vivo.store_id,
 						ifMatch: vivo.etag,
 					});
+					procesadas.add(entry.key);
 					huboBorradoReal = true;
 				} catch (e) {
-					ultimoError = String(e);
-					conserva.push(entry); // falló: se deja para reintentar
+					ultimoError = String(e); // falló: se deja para reintentar
 				}
+			} else if (esHuerfano(entry)) {
+				// Borrado en el servidor y confirmado por una lectura buena: se
+				// suelta sin borrar nada. Un contacto ausente de una cuenta que no se
+				// leyó se deja, por si vuelve.
+				procesadas.add(entry.key);
 			}
-			// Huérfano (ya no está en el almacén): sólo se suelta, no se conserva.
 		}
-		persistTrash(conserva);
+		persistTrash(trash.value.filter((entry) => !procesadas.has(entry.key)));
 		if (huboBorradoReal) {
 			await cargar();
 		}
@@ -777,6 +823,7 @@ export function useAgenda(locale: () => string) {
 	return {
 		cuentas,
 		contactos,
+		contactosActivos: activos,
 		visibles,
 		elegido,
 		consulta,

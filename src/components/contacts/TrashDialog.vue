@@ -14,7 +14,7 @@ import {
 import { computed, ref, watch } from 'vue';
 import type { Contact } from '@/tools/address-book';
 import { claveSegunCantidad, interpolar } from '@/tools/interpolar';
-import { daysAgo, TRASH_TTL_DAYS, type TrashedContact } from '@/tools/trash';
+import { daysAgo, TRASH_TTL_DAYS, type TrashedContact, trashKey } from '@/tools/trash';
 
 const props = defineProps<{
 	open: boolean;
@@ -84,7 +84,15 @@ function confirmar() {
 	if (pendiente.value === 'all') {
 		emit('empty');
 	} else if (pendiente.value) {
-		emit('purge', pendiente.value);
+		// Se reresuelve el contacto vigente por su identidad antes de emitir: si el
+		// almacén sincronizó mientras el diálogo estaba abierto, el `etag` del
+		// snapshot quedó viejo y purgar con él fallaría la precondición. Si ya no
+		// está en la papelera —se restauró o se purgó por otro lado—, no se emite.
+		const key = trashKey(pendiente.value);
+		const actual = props.trashed.find((item) => trashKey(item.contact) === key)?.contact;
+		if (actual) {
+			emit('purge', actual);
+		}
 	}
 	pendiente.value = null;
 }
