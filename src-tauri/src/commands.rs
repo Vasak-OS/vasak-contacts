@@ -941,23 +941,40 @@ mod tests {
             .collect();
 
         let nombres: Vec<&str> = contactos.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(nombres, ["Ana María Pérez 🌻", "Beto Ñandú", "李小龍 Carla"]);
+        assert_eq!(
+            nombres,
+            ["Ana María Pérez 🌻", "Beto Ñandú", "李小龍 Carla"]
+        );
 
         let ana = &contactos[0];
-        assert!(ana.photo.starts_with("data:image/"), "la foto sobrevive: {}", ana.photo);
-        assert!(ana.photo.contains("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsK"));
+        assert!(
+            ana.photo.starts_with("data:image/"),
+            "la foto sobrevive: {}",
+            ana.photo
+        );
+        assert!(ana.photo.contains(
+            "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsK"
+        ));
         let cumple = ana.birthday.as_ref().expect("el cumpleaños sobrevive");
-        assert_eq!((cumple.year, cumple.month, cumple.day), (Some(1990), Some(5), Some(17)));
+        assert_eq!(
+            (cumple.year, cumple.month, cumple.day),
+            (Some(1990), Some(5), Some(17))
+        );
         assert_eq!(ana.addresses.len(), 2, "las dos direcciones");
         assert_eq!(ana.addresses[0].street, "Av. Corrientes 1234");
         assert_eq!(ana.addresses[1].street, "Calle Ñandú 5");
         assert_eq!(ana.addresses[1].locality, "Rosario");
-        assert!(ana.notes.contains("segunda línea con coma, y punto y coma;plegada"));
+        assert!(ana
+            .notes
+            .contains("segunda línea con coma, y punto y coma;plegada"));
 
         let beto = &contactos[1];
         assert_eq!(beto.addresses[0].street, "Pasaje #9");
         let cumple = beto.birthday.as_ref().expect("cumpleaños de Beto");
-        assert_eq!((cumple.year, cumple.month, cumple.day), (Some(1985), Some(12), Some(1)));
+        assert_eq!(
+            (cumple.year, cumple.month, cumple.day),
+            (Some(1985), Some(12), Some(1))
+        );
         assert!(contactos[2].photo.is_empty() && contactos[2].birthday.is_none());
     }
 
