@@ -94,8 +94,9 @@ form:
   edit: Edit
   editPending: "Waiting to sync: cannot edit yet"
   delete: Delete
-  deleteTitle: Delete contact
-  deleteConfirm: "Delete {0}? This cannot be undone."
+  deleteTitle: Move to trash
+  deleteConfirm: "Move {0} to the trash? You can restore it later."
+  moveToTrash: Move to trash
   denied: You have not allowed changing the contacts stored on the system.
   error: The change could not be completed.
   # Las partes de una dirección postal, para los campos del formulario.
@@ -194,6 +195,23 @@ csv:
     addressRegion: Address — region
     addressPostalCode: Address — postal code
     addressCountry: Address — country
+# The trash: soft, reversible deletion (vasak-contacts#9).
+papelera:
+  titulo: Trash
+  vaciaTitulo: The trash is empty
+  vaciaNota: Contacts you delete show up here. You can restore them or delete them for good.
+  restaurar: Restore
+  purgar: Delete permanently
+  purgarTitulo: Delete permanently
+  purgarConfirma: "Delete {0} for good? This also removes it from the server and cannot be undone."
+  vaciar: Empty the trash
+  vaciarConfirmaOne: "Delete {0} contact for good? This also removes it from the server and cannot be undone."
+  vaciarConfirmaOther: "Delete {0} contacts for good? This also removes them from the server and cannot be undone."
+  retencionOne: "Contacts stay {0} day in the trash and are then deleted automatically."
+  retencionOther: "Contacts stay {0} days in the trash and are then deleted automatically."
+  borradoHoy: Deleted today
+  borradoHaceOne: "Deleted {0} day ago"
+  borradoHaceOther: "Deleted {0} days ago"
 nav:
   accounts: Accounts
   contacts: Contacts

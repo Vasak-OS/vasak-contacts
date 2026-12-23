@@ -24,6 +24,18 @@ import {
 import { applyLocalMerges, loadMerges, saveMerges } from '@/tools/merge';
 import { ownCardKey } from '@/tools/own-card';
 import { isStorePermissionDenied } from '@/tools/store-permission';
+import {
+	addToTrash,
+	expiredKeys,
+	loadTrash,
+	orphanKeys,
+	removeFromTrash,
+	saveTrash,
+	type TrashedContact,
+	trashedView,
+	trashKey,
+	visibleContacts,
+} from '@/tools/trash';
 
 /** Una cuenta conectada que tiene libretas. */
 export interface Cuenta {
@@ -104,11 +116,32 @@ export function useAgenda(locale: () => string) {
 	 */
 	const localMerges = ref<string[][]>(loadMerges());
 	/**
+	 * La papelera: los contactos borrados en suave (vasak-contacts#9). Es una
+	 * preferencia de la ventana, reversible y que **no toca el servidor** —igual
+	 * que las fusiones—: el contacto sigue en el almacén, sólo se esconde. Ver
+	 * `trash.ts`.
+	 */
+	const trash = ref(loadTrash());
+	/**
+	 * La agenda sin los de la papelera. Se filtra acá, sobre el origen, antes que
+	 * las fusiones y los filtros: un contacto en la papelera no aparece en ningún
+	 * lado ni se propone como repetido.
+	 */
+	const activos = computed(() => visibleContacts(contactos.value, trash.value));
+	/**
 	 * La agenda con las fusiones aplicadas: cada grupo unido aparece como una
 	 * sola tarjeta. Todo lo de abajo —filtros, detección, orden— trabaja sobre
 	 * esto, así una tarjeta ya unida no se vuelve a proponer como repetida.
 	 */
-	const merged = computed(() => applyLocalMerges(contactos.value, localMerges.value));
+	const merged = computed(() => applyLocalMerges(activos.value, localMerges.value));
+	/**
+	 * Los contactos de la papelera que todavía están en el almacén, con cuándo se
+	 * borraron, para la vista de la papelera. Los huérfanos —borrados en el
+	 * servidor mientras estaban en la papelera— no entran acá. Ver `trashedView`.
+	 */
+	const trashedContacts = computed<TrashedContact[]>(() =>
+		trashedView(contactos.value, trash.value)
+	);
 	/** Por la clave de cada tarjeta unida, sus miembros, para separarla y ver qué se juntó. */
 	const mergedMembers = computed(() => merged.value.members);
 
@@ -394,39 +427,144 @@ export function useAgenda(locale: () => string) {
 		return { ok, failed, lastError };
 	}
 
+	/** Guarda la papelera y la deja viva para esta sesión. Ver `trash.ts`. */
+	function persistTrash(entries: typeof trash.value) {
+		trash.value = entries;
+		saveTrash(entries);
+	}
+
 	/**
-	 * Borra un contacto del almacén y relee.
+	 * Manda un contacto a la papelera (vasak-contacts#9): un borrado **suave** y
+	 * reversible. **No toca el almacén**, así que no se sincroniza nada al
+	 * servidor —un borrado en CardDAV sería irreversible del otro lado—: sólo se
+	 * marca su identidad como «en la papelera» y la lista lo esconde. Se restaura
+	 * con `restoreFromTrash` o se purga de verdad con `purgeFromTrash`.
 	 *
-	 * Se lo saca de la lista en el acto —optimista— para que la ventana no
-	 * espere, y se relee: si el borrado no se pudo, al releer vuelve a aparecer,
-	 * porque el almacén sigue teniéndolo. Devuelve el error crudo si no se pudo,
-	 * o `null` si salió bien.
+	 * Sin número local no hay un contacto del almacén que borrar: la lectura vino
+	 * del servidor o es una sub-tarjeta de un recurso con varias. Devuelve
+	 * `'no-store-id'` en ese caso, o `null` si entró a la papelera.
 	 */
-	async function deleteContact(contacto: Contact): Promise<string | null> {
-		// Sin número local no hay a quién borrar: la lectura vino del servidor o
-		// es una sub-tarjeta de un recurso con varias.
+	function deleteContact(contacto: Contact): string | null {
 		if (!contacto.store_id) {
 			return 'no-store-id';
 		}
-		const antes = contactos.value;
-		// Optimista: se saca ya, y si estaba abierto se cierra.
-		contactos.value = contactos.value.filter((c) => c.url !== contacto.url);
-		if (elegido.value?.url === contacto.url) {
+		persistTrash(addToTrash(trash.value, contacto, Date.now()));
+		// Si estaba abierto, se cierra: `activos` ya lo saca de la lista.
+		if (elegido.value && trashKey(elegido.value) === trashKey(contacto)) {
 			elegido.value = null;
 		}
-		try {
-			await invoke('delete_contact', {
-				accountId: contacto.account_id,
-				contactId: contacto.store_id,
-				ifMatch: contacto.etag,
-			});
-		} catch (e) {
-			// No se pudo: se deja lo que había hasta que la recarga diga la verdad.
-			contactos.value = antes;
-			return String(e);
+		return null;
+	}
+
+	/**
+	 * Saca un contacto de la papelera y lo vuelve a mostrar. Como el borrado
+	 * suave nunca tocó el almacén, el contacto sigue ahí intacto: restaurar es
+	 * sólo dejar de esconderlo. No hay nada que escribir ni que releer.
+	 */
+	function restoreFromTrash(key: string) {
+		persistTrash(removeFromTrash(trash.value, key));
+	}
+
+	/**
+	 * Purga un contacto de la papelera: el borrado **de verdad**. Recién acá se
+	 * llama a `delete_contact`, que saca el contacto del almacén y deja que la
+	 * sincronización propague el borrado al servidor. Después se saca de la
+	 * papelera y se relee. Si el contacto ya no estaba en el almacén —se borró en
+	 * el servidor mientras estaba en la papelera—, no hay a quién borrar: sólo se
+	 * suelta la entrada. Devuelve el error crudo si el borrado falló, o `null`.
+	 */
+	async function purgeFromTrash(contacto: Contact): Promise<string | null> {
+		if (contacto.store_id) {
+			try {
+				await invoke('delete_contact', {
+					accountId: contacto.account_id,
+					contactId: contacto.store_id,
+					ifMatch: contacto.etag,
+				});
+			} catch (e) {
+				// No se pudo borrar: se deja la entrada en la papelera para
+				// reintentar, y se avisa.
+				return String(e);
+			}
 		}
+		persistTrash(removeFromTrash(trash.value, trashKey(contacto)));
 		await cargar();
 		return null;
+	}
+
+	/**
+	 * Purga sola las entradas que pasaron el plazo de la papelera
+	 * (`TRASH_TTL_DAYS`) y limpia las huérfanas —contactos borrados en el servidor
+	 * mientras estaban en la papelera, que ya no están en el almacén—. Se corre al
+	 * montar, después de la primera carga. Las expiradas que todavía están en el
+	 * almacén se borran de verdad; las que ya no están, sólo se sueltan.
+	 */
+	async function purgeExpired() {
+		const vivos = new Map(contactos.value.map((c) => [trashKey(c), c] as const));
+		const aPurgar = new Set([
+			...expiredKeys(trash.value, Date.now()),
+			...orphanKeys(contactos.value, trash.value),
+		]);
+		if (aPurgar.size === 0) {
+			return;
+		}
+		let huboBorradoReal = false;
+		for (const key of aPurgar) {
+			const vivo = vivos.get(key);
+			if (vivo?.store_id) {
+				try {
+					await invoke('delete_contact', {
+						accountId: vivo.account_id,
+						contactId: vivo.store_id,
+						ifMatch: vivo.etag,
+					});
+					huboBorradoReal = true;
+				} catch {
+					// Si no se pudo borrar una, se deja en la papelera y se
+					// reintenta la próxima vez; no corta a las demás.
+					aPurgar.delete(key);
+				}
+			}
+		}
+		persistTrash(trash.value.filter((entry) => !aPurgar.has(entry.key)));
+		if (huboBorradoReal) {
+			await cargar();
+		}
+	}
+
+	/**
+	 * Vacía la papelera: purga **todo** lo que hay, sin esperar al plazo. Los que
+	 * todavía están en el almacén se borran de verdad (y la sync propaga el
+	 * borrado al servidor); los huérfanos sólo se sueltan. Una entrada cuyo
+	 * borrado falla se deja para reintentar. Devuelve el último error, o `null`.
+	 */
+	async function emptyTrash(): Promise<string | null> {
+		const vivos = new Map(contactos.value.map((c) => [trashKey(c), c] as const));
+		const conserva: typeof trash.value = [];
+		let huboBorradoReal = false;
+		let ultimoError: string | null = null;
+		for (const entry of trash.value) {
+			const vivo = vivos.get(entry.key);
+			if (vivo?.store_id) {
+				try {
+					await invoke('delete_contact', {
+						accountId: vivo.account_id,
+						contactId: vivo.store_id,
+						ifMatch: vivo.etag,
+					});
+					huboBorradoReal = true;
+				} catch (e) {
+					ultimoError = String(e);
+					conserva.push(entry); // falló: se deja para reintentar
+				}
+			}
+			// Huérfano (ya no está en el almacén): sólo se suelta, no se conserva.
+		}
+		persistTrash(conserva);
+		if (huboBorradoReal) {
+			await cargar();
+		}
+		return ultimoError;
 	}
 
 	/**
@@ -653,6 +791,11 @@ export function useAgenda(locale: () => string) {
 		saveContact,
 		importContacts,
 		deleteContact,
+		trashedContacts,
+		restoreFromTrash,
+		purgeFromTrash,
+		emptyTrash,
+		purgeExpired,
 		getConflict,
 		resolveConflict,
 		syncStatuses,

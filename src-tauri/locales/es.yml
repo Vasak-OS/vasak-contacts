@@ -112,9 +112,10 @@ form:
   # un cambio de otro lado: se muestra pendiente (punto 5).
   editPending: "Pendiente de sincronizar: todavía no se puede editar"
   delete: Borrar
-  deleteTitle: Borrar contacto
-  # `{0}` es el nombre del contacto.
-  deleteConfirm: "¿Borrar a {0}? No se puede deshacer."
+  deleteTitle: Mover a la papelera
+  # `{0}` es el nombre del contacto. El borrado es suave: va a la papelera.
+  deleteConfirm: "¿Mover a {0} a la papelera? Después lo podés restaurar."
+  moveToTrash: Mover a la papelera
   denied: No diste permiso para cambiar los contactos guardados en el sistema.
   error: No se pudo completar el cambio.
   # Las partes de una dirección postal, para los campos del formulario.
@@ -213,6 +214,27 @@ csv:
     addressRegion: Dirección — provincia
     addressPostalCode: Dirección — código postal
     addressCountry: Dirección — país
+# La papelera: el borrado suave y reversible (vasak-contacts#9).
+papelera:
+  titulo: Papelera
+  vaciaTitulo: La papelera está vacía
+  vaciaNota: Los contactos que borres aparecen acá. Podés restaurarlos o borrarlos para siempre.
+  restaurar: Restaurar
+  purgar: Borrar definitivamente
+  purgarTitulo: Borrar definitivamente
+  # `{0}` es el nombre del contacto.
+  purgarConfirma: "¿Borrar a {0} para siempre? También se borra del servidor y no se puede deshacer."
+  vaciar: Vaciar la papelera
+  # `{0}` es cuántos hay en la papelera.
+  vaciarConfirmaOne: "¿Borrar para siempre {0} contacto? También se borra del servidor y no se puede deshacer."
+  vaciarConfirmaOther: "¿Borrar para siempre {0} contactos? También se borran del servidor y no se puede deshacer."
+  # `{0}` es cuántos días quedan antes de purgarse solos.
+  retencionOne: "Los contactos quedan {0} día en la papelera y después se borran solos."
+  retencionOther: "Los contactos quedan {0} días en la papelera y después se borran solos."
+  borradoHoy: Borrado hoy
+  # `{0}` es cuántos días pasaron desde el borrado.
+  borradoHaceOne: "Borrado hace {0} día"
+  borradoHaceOther: "Borrado hace {0} días"
 # Los botones de ir y volver entre columnas, con la ventana angosta.
 nav:
   accounts: Cuentas
