@@ -15,6 +15,7 @@ import OwnCardDialog from '@/components/contacts/OwnCardDialog.vue';
 import QrDialog from '@/components/contacts/QrDialog.vue';
 import { emptyContact } from '@/tools/address-book';
 import { loadOwnCardKey, saveOwnCardKey } from '@/tools/own-card';
+import { addToTrash, saveTrash } from '@/tools/trash';
 import AddressBookView from '@/views/AddressBookView.vue';
 import { answerCommand, invokedCommands, olvidarTodo } from './dobles';
 
@@ -188,5 +189,28 @@ describe('la ventana', () => {
 		expect(wrapper.findComponent(QrDialog).props('open')).toBe(false);
 		expect(loadOwnCardKey()).toBe('');
 		log.mockRestore();
+	});
+});
+
+describe('el respaldo en vCard', () => {
+	test('una cuenta con todos sus contactos en la papelera igual se respalda', async () => {
+		saveTrash(addToTrash([], ANA, Date.now()));
+		answerCommand('listar_cuentas', () => [
+			{ id: 'a1', nombre: 'ana@nube.ejemplo.com', necesita_reconectarse: false },
+		]);
+		answerCommand('contactos_de_la_cuenta', () => ({ libretas: [], contactos: [ANA], fallos: [] }));
+		answerCommand('plugin:dialog|save', () => '/tmp/contactos.vcf');
+		mounted = mount(AddressBookView, {
+			attachTo: document.body.appendChild(document.createElement('div')),
+		});
+		await flushPromises();
+
+		const boton = document.body.querySelector<HTMLElement>('[data-testid="export-vcf"]');
+		expect(boton).not.toBeNull();
+		boton?.click();
+		await flushPromises();
+
+		const exportado = invokedCommands.find((c) => c.command === 'exportar_vcf');
+		expect(exportado?.args).toMatchObject({ accountId: 'a1', ruta: '/tmp/contactos.vcf' });
 	});
 });
