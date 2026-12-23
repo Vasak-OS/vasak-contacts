@@ -316,46 +316,65 @@ const cuentasRespaldables = computed(() => [
 	...new Set(contactos.value.filter((c) => !c.from_server).map((c) => c.account_id)),
 ]);
 
+/** El texto, en el idioma de la sesión, para una marca de error del respaldo. */
+function mensajeExportVcf(marca: string): string {
+	return marca === 'export-no-contacts'
+		? t('exportar.sinContactos')
+		: marca === 'export-too-large'
+			? t('exportar.demasiado')
+			: interpolar(t('exportar.error'), marca);
+}
+
 /**
  * Exporta a vCard (`exportar_vcf`). A diferencia del CSV no sale «lo que se ve»:
  * el programa lee las tarjetas crudas del almacén, por cuenta. Se exporta cada
  * cuenta con contactos guardados (`cuentasRespaldables`, casi siempre una), con su
  * diálogo, y con `addressBookId` vacío = toda la cuenta.
+ *
+ * Cada cuenta es **independiente**: cancelar el diálogo de una, o que el programa
+ * la rechace (p. ej. `export-too-large`), saltea sólo esa cuenta y sigue con las
+ * demás. Sin esto, una cuenta primera que fallaba o se cancelaba dejaba sin
+ * respaldo a las que venían atrás, y no había forma de respaldar una salteando
+ * otra. Los motivos de las que fallaron se juntan en un solo aviso al final.
  */
 async function exportarVcf() {
 	const accountIds = cuentasRespaldables.value;
 	if (exporting.value || accountIds.length === 0) {
 		return;
 	}
+	const varias = accountIds.length > 1;
 	exporting.value = true;
 	actionNotice.value = '';
+	const errores: string[] = [];
 	try {
 		for (const accountId of accountIds) {
 			// Con varias cuentas, cada diálogo propone un nombre propio para que no
 			// se pisen entre sí; el nombre se limpia de lo que un archivo no admite.
 			const nombre = cuentas.value.find((cuenta) => cuenta.id === accountId)?.nombre ?? accountId;
 			const seguro = nombre.replace(/[^\p{L}\p{N}._@-]+/gu, '_').slice(0, 60);
-			const ruta = await save({
-				title: accountIds.length > 1 ? nombre : undefined,
-				defaultPath: accountIds.length > 1 ? `contactos-${seguro}.vcf` : 'contactos.vcf',
-				filters: [{ name: 'vCard', extensions: ['vcf'] }],
-			});
-			if (!ruta) {
-				return;
+			try {
+				const ruta = await save({
+					title: varias ? nombre : undefined,
+					defaultPath: varias ? `contactos-${seguro}.vcf` : 'contactos.vcf',
+					filters: [{ name: 'vCard', extensions: ['vcf'] }],
+				});
+				// Cancelar este diálogo saltea sólo esta cuenta, no corta el resto: así
+				// se puede respaldar una cuenta y saltear otra.
+				if (!ruta) {
+					continue;
+				}
+				await invoke('exportar_vcf', { ruta, accountId, addressBookId: '' });
+			} catch (e) {
+				// Una cuenta que falla no corta a las demás; con varias, se dice cuál.
+				const texto = mensajeExportVcf(String(e));
+				errores.push(varias ? `${nombre}: ${texto}` : texto);
 			}
-			await invoke('exportar_vcf', { ruta, accountId, addressBookId: '' });
 		}
-	} catch (e) {
-		// Marcas estables del programa: el texto lo pone la ventana, en el idioma de la sesión.
-		const marca = String(e);
-		actionNotice.value =
-			marca === 'export-no-contacts'
-				? t('exportar.sinContactos')
-				: marca === 'export-too-large'
-					? t('exportar.demasiado')
-					: interpolar(t('exportar.error'), marca);
 	} finally {
 		exporting.value = false;
+	}
+	if (errores.length > 0) {
+		actionNotice.value = errores.join(' · ');
 	}
 }
 
