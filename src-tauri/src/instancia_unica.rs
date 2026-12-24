@@ -8,13 +8,15 @@
 //! atendido dejaría una ventana más en el escritorio.
 //!
 //! La segunda invocación la atiende la clausura del plugin `single-instance`
-//! (ver `lib.rs`), que corre **dentro del proceso vivo** y llama a
-//! [`traer_al_frente`]. No se rutea ningún argumento: contactos todavía no abre
-//! archivos por línea de órdenes. El importador de `.vcf` que ya existe
-//! (`import::import_vcf`) va por un diálogo del frontend, no por un argumento,
-//! así que abrir un `.vcf` desde el gestor de archivos —registrar su tipo MIME
-//! y rutearlo a la instancia viva— queda para un cambio aparte dentro de
-//! Vasak-OS/.github#60.
+//! (ver `lib.rs`), que corre **dentro del proceso vivo**: trae al frente la
+//! ventana que hay con [`traer_al_frente`] y, si vino un `.vcf` por argumento
+//! —el «abrir con» del gestor de archivos, que termina siendo `vasak-contacts
+//! agenda.vcf`—, lo **rutea a esa misma ventana** con [`atender`] en lugar de
+//! levantar un segundo backend. La ventana recibe las rutas y abre la vista
+//! previa de importación por el camino que ya existe (`import::import_vcf`), el
+//! mismo que usa el diálogo del frontend. El parseo de los argumentos —sacar las
+//! opciones, resolver las rutas relativas, decodificar `file://`— es puro y vive
+//! en [`crate::apertura`], aparte para poder probarlo; acá queda sólo el glue.
 //!
 //! ── Por qué va en su propio archivo ─────────────────────────────────────────
 //!
@@ -26,11 +28,18 @@
 //! `vasak-gallery` y `vasak-monitor`), y lo que **sí** es probable —el armado
 //! del mensaje de D-Bus— se separa en [`present_app_message`] y se prueba.
 
-use tauri::{AppHandle, Manager, Runtime};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// La etiqueta de la única ventana, la que Tauri le pone a una declarada sin
 /// `label`. Es la misma que nombra `ventana.rs` y `capabilities/default.json`.
 const VENTANA: &str = "main";
+
+/// El evento con el que la segunda invocación le pasa sus `.vcf` a la ventana
+/// viva, para que abra la vista previa de importación.
+const EVENTO_ABRIR: &str = "abrir-vcf";
 
 /// Cómo nombra el compositor a esta ventana: el pedido al escritorio lo lleva
 /// para que sepa a cuál traer al frente.
@@ -107,10 +116,100 @@ fn present_app_message() -> zbus::Result<zbus::message::Message> {
         .and_then(|b| b.build(&(APP_ID,)))
 }
 
+/// Las rutas que llegaron de una segunda instancia y todavía no recogió nadie.
+///
+/// Existe por una carrera estrecha pero real: el aviso de la segunda instancia
+/// se emite a la ventana, y un evento emitido **antes** de que el frontend
+/// registre su `listen` no se entrega a nadie. Si alguien abre dos `.vcf`
+/// seguidos desde el gestor de archivos, el segundo puede llegar mientras el
+/// WebView todavía arranca, y esas rutas se perderían sin ningún aviso.
+///
+/// Así que además de emitirlas se guardan acá, y [`rutas_de_apertura`] las
+/// entrega junto con las de la línea de órdenes del arranque. Que se entreguen
+/// dos veces no molesta: la ventana no abre dos veces la misma vista previa.
+#[derive(Default)]
+pub struct RutasPendientes(Mutex<Vec<String>>);
+
+impl RutasPendientes {
+    pub fn agregar(&self, rutas: Vec<String>) {
+        // Un `Mutex` envenenado no puede dejar la aplicación sin abrir archivos:
+        // lo peor que hay adentro es una lista de rutas.
+        if let Ok(mut guardadas) = self.0.lock() {
+            guardadas.extend(rutas);
+        }
+    }
+
+    fn recoger(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .map(|mut guardadas| std::mem::take(&mut *guardadas))
+            .unwrap_or_default()
+    }
+}
+
+/// Las rutas que hay para abrir: las de la línea de órdenes del arranque y las
+/// que quedaron esperando de una segunda instancia.
+///
+/// Es lo que hace que `vasak-contacts agenda.vcf` —y el «abrir con» del gestor
+/// de archivos, que termina siendo lo mismo— abra la vista previa de importación
+/// en lugar de no hacer nada. Ver [`RutasPendientes`] para las que llegan de una
+/// segunda instancia mientras esto todavía arranca.
+#[tauri::command]
+pub fn rutas_de_apertura(pendientes: tauri::State<'_, RutasPendientes>) -> Vec<String> {
+    let mut rutas = crate::apertura::rutas_de(std::env::args().skip(1), &cwd_actual());
+    rutas.extend(pendientes.recoger());
+    rutas
+}
+
+/// El directorio de trabajo de **este** proceso, para resolver las rutas
+/// relativas del arranque en frío. Si no se puede leer, el punto como último
+/// recurso: una ruta relativa sin un directorio contra el que resolverla es lo
+/// único que se pierde, y es un caso que no debería pasar.
+fn cwd_actual() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Atiende las rutas de una segunda invocación: las guarda y se las emite a la
+/// ventana viva.
+///
+/// `argv` es la línea de órdenes del segundo proceso (con el ejecutable primero,
+/// que se saltea) y `cwd` **su** directorio de trabajo —el del proceso que
+/// reabre, no el de este—, con el que se resuelve una ruta relativa.
+///
+/// Se emite **y** se guarda a propósito. Un evento emitido antes de que el
+/// frontend registre su `listen` no llega a nadie, y eso pasa si alguien abre dos
+/// `.vcf` seguidos desde el gestor: el segundo entra mientras el WebView todavía
+/// arranca. Guardadas, las recoge [`rutas_de_apertura`]. Ver [`RutasPendientes`].
+pub fn atender<R: Runtime>(app: &AppHandle<R>, argv: &[String], cwd: &Path) {
+    let rutas = crate::apertura::rutas_de(argv.iter().skip(1).cloned(), cwd);
+    if rutas.is_empty() {
+        return;
+    }
+
+    app.state::<RutasPendientes>().agregar(rutas.clone());
+
+    if let Some(ventana) = app.get_webview_window(VENTANA) {
+        let _ = ventana.emit(EVENTO_ABRIR, rutas);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{present_app_message, APP_ID};
+    use super::{present_app_message, RutasPendientes, APP_ID};
     use zbus::message::Flags;
+
+    #[test]
+    fn las_rutas_guardadas_se_entregan_una_sola_vez() {
+        let pendientes = RutasPendientes::default();
+        pendientes.agregar(vec!["/a.vcf".into()]);
+        pendientes.agregar(vec!["/b.vcf".into(), "/c.vcf".into()]);
+
+        assert_eq!(
+            pendientes.recoger(),
+            vec!["/a.vcf".to_string(), "/b.vcf".into(), "/c.vcf".into()]
+        );
+        assert!(pendientes.recoger().is_empty());
+    }
 
     #[test]
     fn el_pedido_al_frente_va_al_escritorio_sin_respuesta_ni_arranque() {

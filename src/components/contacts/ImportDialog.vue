@@ -30,6 +30,8 @@ const props = defineProps<{
 	existing: Contact[];
 	/** Mientras el padre escribe: desactiva el botón y gira el primario. */
 	importing?: boolean;
+	/** Un `.vcf` que llegó por argumento o «abrir con»: salta directo a la vista previa. */
+	incomingPath?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -79,10 +81,59 @@ const todasElegidas = computed(
 );
 const algunasElegidas = computed(() => picked.value.some((value) => value));
 
+/** La última ruta entrante leída, para no releer la misma dos veces. */
+const lastReadPath = ref<string | null>(null);
 /**
- * Abre el diálogo del sistema para elegir un `.vcf`, lo lee por `import_vcf`
- * (que topa el tamaño y la cantidad) y arma la vista previa marcando por `UID`
- * lo que ya está. Si la persona cancela el diálogo, no pasa nada.
+ * Un contador que crece con cada lectura, para descartar el resultado de una que
+ * quedó vieja. `import_vcf` es asíncrono: entre que se pide y que contesta, el
+ * diálogo pudo cerrarse o pudo arrancar otra lectura (la cola del padre abre la
+ * siguiente ruta al cerrarse ésta). Sin esto, la respuesta tardía de la lectura
+ * vieja pisaría la vista previa —o el reinicio— de la nueva.
+ */
+const readSeq = ref(0);
+
+/**
+ * Lee un `.vcf` por `import_vcf` (que topa el tamaño y la cantidad) y arma la
+ * vista previa marcando por `UID` lo que ya está. El resultado se aplica sólo si
+ * ésta sigue siendo la lectura vigente (ver [`readSeq`]).
+ */
+async function leerRuta(ruta: string) {
+	readSeq.value += 1;
+	const seq = readSeq.value;
+	readError.value = '';
+	reading.value = true;
+	try {
+		const leidas = await invoke<Contact[]>('import_vcf', { ruta });
+		// Llegó tarde: otra lectura más nueva ya está en curso, o el diálogo se
+		// cerró. No se toca la vista previa actual.
+		if (seq !== readSeq.value) {
+			return;
+		}
+		entries.value = markExisting(leidas, props.existing);
+		// Las nuevas entran por defecto; las que ya están, no: importar no es
+		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
+		picked.value = entries.value.map((entry) => !entry.exists);
+		// Una sola libreta queda preseleccionada; con varias, la persona elige.
+		targetKey.value = props.addressBooks[0]?.key ?? '';
+		step.value = 'preview';
+	} catch (error) {
+		if (seq !== readSeq.value) {
+			return;
+		}
+		readError.value = importReadErrorText(t, String(error));
+		// Una lectura que falló no deja la ruta como «ya leída»: si la misma
+		// vuelve a llegar —un reintento del «abrir con»—, tiene que releerse.
+		lastReadPath.value = null;
+	} finally {
+		if (seq === readSeq.value) {
+			reading.value = false;
+		}
+	}
+}
+
+/**
+ * Abre el diálogo del sistema para elegir un `.vcf` y lo lee con `leerRuta`.
+ * Si la persona cancela el diálogo, no pasa nada.
  */
 async function elegirArchivo() {
 	readError.value = '';
@@ -94,21 +145,7 @@ async function elegirArchivo() {
 		readError.value = elegido.message;
 		return;
 	}
-	reading.value = true;
-	try {
-		const leidas = await invoke<Contact[]>('import_vcf', { ruta: elegido.ruta });
-		entries.value = markExisting(leidas, props.existing);
-		// Las nuevas entran por defecto; las que ya están, no: importar no es
-		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
-		picked.value = entries.value.map((entry) => !entry.exists);
-		// Una sola libreta queda preseleccionada; con varias, la persona elige.
-		targetKey.value = props.addressBooks[0]?.key ?? '';
-		step.value = 'preview';
-	} catch (error) {
-		readError.value = importReadErrorText(t, String(error));
-	} finally {
-		reading.value = false;
-	}
+	await leerRuta(elegido.ruta);
 }
 
 /** Elige o quita todas de una vez. */
@@ -134,17 +171,29 @@ function importar() {
 	});
 }
 
-// Cada apertura empieza de cero: una importación anterior no deja su vista previa.
+// Cada apertura empieza de cero: una importación anterior no deja su vista
+// previa. Si además llegó una ruta entrante, se lee enseguida y se salta el
+// paso de elegir archivo (el reinicio corre antes y `leerRuta` lo lleva a
+// `preview`).
 watch(
-	() => props.open,
-	(abierto) => {
-		if (abierto) {
+	() => [props.open, props.incomingPath] as const,
+	([abierto, ruta], [abiertoAntes]) => {
+		if (!abierto) {
+			lastReadPath.value = null;
+			return;
+		}
+		const newPath = ruta && ruta !== lastReadPath.value ? ruta : null;
+		if (!abiertoAntes || newPath) {
 			step.value = 'pick';
 			entries.value = [];
 			picked.value = [];
 			targetKey.value = '';
 			readError.value = '';
 			reading.value = false;
+		}
+		if (newPath) {
+			lastReadPath.value = newPath;
+			void leerRuta(newPath);
 		}
 	}
 );

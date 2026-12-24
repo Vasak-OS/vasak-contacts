@@ -4,6 +4,7 @@
 //! aplicaciones reales del escritorio se rompió al menos una vez.
 
 mod accounts;
+mod apertura;
 mod carddav;
 mod commands;
 mod dav;
@@ -22,6 +23,9 @@ mod ventana;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Las rutas que llegan de una segunda instancia antes de que el frontend
+        // pueda escucharlas. Ver `instancia_unica::RutasPendientes`.
+        .manage(instancia_unica::RutasPendientes::default())
         // El idioma de la sesión. **Con la ruta explícita de los catálogos**:
         // el plugin sólo prueba rutas relativas al ejecutable y al directorio
         // de trabajo, y ninguna existe cuando el binario está en /usr/bin. Sin
@@ -48,8 +52,12 @@ pub fn run() {
         // plugin: lo único que hace una segunda instancia antes de morirse es
         // instalar el gancho de pánico, y a cambio se conserva la garantía de
         // que un pánico durante el arranque deja rastro.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            // Primero al frente: aunque no venga ningún `.vcf`, alguien pidió
+            // abrir la agenda y tiene que verla. Después, rutear el argumento a
+            // la ventana viva (abrir la vista previa de importación), si lo hubo.
             instancia_unica::traer_al_frente(app);
+            instancia_unica::atender(app, &argv, std::path::Path::new(&cwd));
         }))
         .plugin(tauri_plugin_vsk_contextual_menu::init())
         .plugin(tauri_plugin_config_manager::init())
@@ -80,6 +88,7 @@ pub fn run() {
             commands::exportar_vcf,
             import::import_vcf,
             import::read_csv,
+            instancia_unica::rutas_de_apertura,
             commands::webkit::tune_webview,
         ])
         .setup(|app| {
