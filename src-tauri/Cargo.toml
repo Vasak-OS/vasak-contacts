@@ -1,6 +1,6 @@
 [package]
 name = "vasak-contacts"
-version = "0.36.1"
+version = "0.37.0"
 description = "Los contactos de VasakOS"
 authors = ["Vasak Group", "Joaquin (Pato) Decima"]
 edition = "2021"
@@ -38,6 +38,9 @@ gtk = "0.18"
 # biblioteca compartida nueva al paquete.
 webkit2gtk = "2.0"
 tauri-plugin-vsk-journal = "2"
+# Una sola ventana: la segunda invocación trae al frente la que ya está y sale,
+# en vez de levantar un segundo backend entero. Ver `instancia_unica.rs`.
+tauri-plugin-single-instance = "2"
 # Para hablar con vasak-accounts, que es de donde salen las libretas.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # El `StreamExt` de los avisos del almacén: zbus 5 ya no lo reexporta.
