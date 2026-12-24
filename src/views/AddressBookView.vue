@@ -384,24 +384,71 @@ const importOpen = ref(false);
 /** Mientras se escriben las tarjetas importadas: desactiva el botón del diálogo. */
 const importando = ref(false);
 
-/** El `.vcf` que llegó por argumento o «abrir con»; `null` en una apertura normal. */
+/** El `.vcf` que se está mostrando en la vista previa; `null` en una apertura normal. */
 const incomingPath = ref<string | null>(null);
+/**
+ * Los `.vcf` que llegaron por argumento y todavía no se abrieron.
+ *
+ * Hay una cola y no una sola ruta porque pueden amontonarse: el arranque puede
+ * traer varias a la vez (`a.vcf b.vcf`), puede llegar otra mientras se está
+ * importando una, o mientras todavía no hay libretas donde importar (el permiso
+ * del almacén recién concedido). En cualquiera de esos casos la ruta espera su
+ * turno en vez de perderse o de pisar la que está abierta.
+ */
+const incomingQueue = ref<string[]>([]);
 let unlistenOpenVcf: UnlistenFn | null = null;
 
-/** Abre la vista previa de importación para una ruta entrante. Sin libretas no hay dónde importar. */
-function abrirDesdeRuta(ruta: string | undefined) {
-	if (ruta && addressBooks.value.length > 0) {
-		incomingPath.value = ruta;
-		importOpen.value = true;
+/**
+ * Suma rutas entrantes a la cola —sin repetir la que ya está en la cola o
+ * abierta— y abre la próxima si se puede. Que una ruta entre por el evento
+ * `abrir-vcf` y también por `rutas_de_apertura` no la abre dos veces.
+ */
+function encolarRutas(rutas: readonly (string | undefined)[]) {
+	for (const ruta of rutas) {
+		if (ruta && ruta !== incomingPath.value && !incomingQueue.value.includes(ruta)) {
+			incomingQueue.value.push(ruta);
+		}
 	}
+	abrirSiguienteImport();
 }
 
-// Al cerrar el diálogo se olvida la ruta: abrirlo por el botón no la relee.
+/**
+ * Abre la vista previa para la próxima ruta de la cola, si hay dónde importar y
+ * el diálogo está libre. Si no, la cola espera: la vuelven a mirar el cierre del
+ * diálogo, el fin de una importación y la aparición de libretas.
+ */
+function abrirSiguienteImport() {
+	if (importOpen.value || importando.value || addressBooks.value.length === 0) {
+		return;
+	}
+	const ruta = incomingQueue.value.shift();
+	if (!ruta) {
+		return;
+	}
+	incomingPath.value = ruta;
+	importOpen.value = true;
+}
+
+// Al cerrar el diálogo se olvida la ruta —abrirlo por el botón no relee la
+// vieja— y se mira la cola: un `.vcf` que esperaba su turno se abre ahora.
 watch(importOpen, (abierto) => {
 	if (!abierto) {
 		incomingPath.value = null;
+		abrirSiguienteImport();
 	}
 });
+
+// Al terminar una importación (deja de escribir) y cuando aparecen libretas
+// —permiso del almacén recién concedido—, se reintenta la cola.
+watch(importando, (escribiendo) => {
+	if (!escribiendo) {
+		abrirSiguienteImport();
+	}
+});
+watch(
+	() => addressBooks.value.length,
+	() => abrirSiguienteImport()
+);
 
 /** Abre el diálogo de importar. Sólo si hay una libreta donde poner lo leído. */
 function openImport() {
@@ -576,17 +623,20 @@ onMounted(async () => {
 	// Purga sola lo que pasó el plazo de la papelera y limpia los huérfanos, una
 	// vez que ya se sabe qué contactos siguen en el almacén.
 	await purgeExpired();
+	// El oyente se registra **antes** de drenar las del arranque: una 2ª
+	// invocación que llegue entremedio no se pierde. Si se drenara primero, un
+	// `abrir-vcf` emitido entre el drenaje y este `listen` no tendría quién lo
+	// escuche (el backend ya lo emitió), y `encolarRutas` deduplica si una ruta
+	// entra por los dos caminos.
+	unlistenOpenVcf = await listen<string[]>('abrir-vcf', (event) => {
+		encolarRutas(event.payload ?? []);
+	});
 	// El `?? []` no es de más: el `.catch` cubre un `invoke` que rechaza —el
 	// comando sin registrar—, pero no uno que resuelva sin un arreglo. El backend
 	// siempre devuelve una lista, así que esto es el cinturón por si eso cambia:
-	// sin él, `rutas.length` sobre un `undefined` tira y el montaje se corta.
+	// sin él, recorrer `rutas` sobre un `undefined` tira y el montaje se corta.
 	const rutas = (await invoke<string[]>('rutas_de_apertura').catch(() => [] as string[])) ?? [];
-	if (rutas.length) {
-		abrirDesdeRuta(rutas[0]);
-	}
-	unlistenOpenVcf = await listen<string[]>('abrir-vcf', (event) => {
-		abrirDesdeRuta(event.payload?.[0]);
-	});
+	encolarRutas(rutas);
 });
 
 onUnmounted(() => {

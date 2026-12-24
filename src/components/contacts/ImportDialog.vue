@@ -81,15 +81,34 @@ const todasElegidas = computed(
 );
 const algunasElegidas = computed(() => picked.value.some((value) => value));
 
+/** La última ruta entrante leída, para no releer la misma dos veces. */
+const lastReadPath = ref<string | null>(null);
+/**
+ * Un contador que crece con cada lectura, para descartar el resultado de una que
+ * quedó vieja. `import_vcf` es asíncrono: entre que se pide y que contesta, el
+ * diálogo pudo cerrarse o pudo arrancar otra lectura (la cola del padre abre la
+ * siguiente ruta al cerrarse ésta). Sin esto, la respuesta tardía de la lectura
+ * vieja pisaría la vista previa —o el reinicio— de la nueva.
+ */
+const readSeq = ref(0);
+
 /**
  * Lee un `.vcf` por `import_vcf` (que topa el tamaño y la cantidad) y arma la
- * vista previa marcando por `UID` lo que ya está.
+ * vista previa marcando por `UID` lo que ya está. El resultado se aplica sólo si
+ * ésta sigue siendo la lectura vigente (ver [`readSeq`]).
  */
 async function leerRuta(ruta: string) {
+	readSeq.value += 1;
+	const seq = readSeq.value;
 	readError.value = '';
 	reading.value = true;
 	try {
 		const leidas = await invoke<Contact[]>('import_vcf', { ruta });
+		// Llegó tarde: otra lectura más nueva ya está en curso, o el diálogo se
+		// cerró. No se toca la vista previa actual.
+		if (seq !== readSeq.value) {
+			return;
+		}
 		entries.value = markExisting(leidas, props.existing);
 		// Las nuevas entran por defecto; las que ya están, no: importar no es
 		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
@@ -98,9 +117,17 @@ async function leerRuta(ruta: string) {
 		targetKey.value = props.addressBooks[0]?.key ?? '';
 		step.value = 'preview';
 	} catch (error) {
+		if (seq !== readSeq.value) {
+			return;
+		}
 		readError.value = importReadErrorText(t, String(error));
+		// Una lectura que falló no deja la ruta como «ya leída»: si la misma
+		// vuelve a llegar —un reintento del «abrir con»—, tiene que releerse.
+		lastReadPath.value = null;
 	} finally {
-		reading.value = false;
+		if (seq === readSeq.value) {
+			reading.value = false;
+		}
 	}
 }
 
@@ -143,9 +170,6 @@ function importar() {
 		contacts: elegidas.value,
 	});
 }
-
-/** La última ruta entrante leída, para no releer la misma dos veces. */
-const lastReadPath = ref<string | null>(null);
 
 // Cada apertura empieza de cero: una importación anterior no deja su vista
 // previa. Si además llegó una ruta entrante, se lee enseguida y se salta el

@@ -29,7 +29,9 @@ use std::path::PathBuf;
 ///   host opcional y la ruta codificada por ciento. Se salta el host (hasta la
 ///   primera `/`), se decodifica el resto y queda la ruta: `file:///home/x/a%20b.vcf`
 ///   da `/home/x/a b.vcf`, y `file://localhost/home/x.vcf` da `/home/x/x.vcf`. Sin
-///   `/` después del host no hay ruta, y se descarta.
+///   `/` después del host no hay ruta, y se descarta. Un host que **no** es local
+///   —ni vacío ni `localhost`— nombra otra máquina y también se descarta: no es
+///   una ruta local y resolverla como tal abriría el archivo equivocado.
 /// - Una **ruta a secas** se deja como está si es absoluta, y si es relativa se
 ///   resuelve contra `cwd` —el directorio de trabajo de quien lanzó el programa—,
 ///   porque `agenda.vcf` desde una terminal depende de dónde se lo llamó y la
@@ -44,6 +46,17 @@ pub fn ruta_de_arg(arg: &str, cwd: &Path) -> Option<String> {
         // El host es opcional (`file:///…` no trae ninguno, `file://localhost/…`
         // sí): la ruta empieza en la primera `/`. Sin ninguna, no hay ruta.
         let inicio = resto.find('/')?;
+        let host = &resto[..inicio];
+        // Una autoridad que no es local —ni vacía ni `localhost`— nombra un
+        // archivo en **otra máquina** (`file://servidor/tmp/card.vcf`). No es una
+        // ruta del sistema de archivos local, y tomar sólo su parte de ruta
+        // abriría el archivo equivocado si justo existe ese nombre acá. Como el
+        // argumento es entrada no confiable y termina en el importador, se
+        // descarta en vez de resolverlo. Se compara sin distinguir mayúsculas,
+        // como manda el RFC 8089 para el host de un `file://`.
+        if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
         return Some(percent_decode(&resto[inicio..]));
     }
 
@@ -154,6 +167,40 @@ mod tests {
             ruta_de_arg("file://localhost/home/x.vcf", cwd()).as_deref(),
             Some("/home/x.vcf")
         );
+    }
+
+    #[test]
+    fn un_uri_file_con_localhost_en_cualquier_caso_es_local() {
+        for arg in ["file://LocalHost/home/x.vcf", "file://LOCALHOST/home/x.vcf"] {
+            assert_eq!(
+                ruta_de_arg(arg, cwd()).as_deref(),
+                Some("/home/x.vcf"),
+                "{arg} debía resolverse como ruta local"
+            );
+        }
+    }
+
+    #[test]
+    fn un_uri_file_con_autoridad_remota_se_descarta() {
+        // Nombra un archivo en otra máquina: resolver sólo la parte de ruta
+        // abriría el archivo local equivocado.
+        for arg in [
+            "file://remote.example/tmp/card.vcf",
+            "file://servidor/home/x.vcf",
+            "file://localhost.example/tmp/card.vcf",
+            "file://127.0.0.1/tmp/card.vcf",
+        ] {
+            assert_eq!(ruta_de_arg(arg, cwd()), None, "{arg} debía descartarse");
+        }
+    }
+
+    #[test]
+    fn rutas_de_descarta_los_uri_con_autoridad_remota() {
+        let args = vec![
+            "file://remote.example/tmp/card.vcf".to_string(),
+            "file:///home/x/ok.vcf".to_string(),
+        ];
+        assert_eq!(rutas_de(args, cwd()), vec!["/home/x/ok.vcf".to_string()]);
     }
 
     #[test]
