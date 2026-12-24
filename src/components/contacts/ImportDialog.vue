@@ -30,6 +30,8 @@ const props = defineProps<{
 	existing: Contact[];
 	/** Mientras el padre escribe: desactiva el botón y gira el primario. */
 	importing?: boolean;
+	/** Un `.vcf` que llegó por argumento o «abrir con»: salta directo a la vista previa. */
+	incomingPath?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -80,23 +82,14 @@ const todasElegidas = computed(
 const algunasElegidas = computed(() => picked.value.some((value) => value));
 
 /**
- * Abre el diálogo del sistema para elegir un `.vcf`, lo lee por `import_vcf`
- * (que topa el tamaño y la cantidad) y arma la vista previa marcando por `UID`
- * lo que ya está. Si la persona cancela el diálogo, no pasa nada.
+ * Lee un `.vcf` por `import_vcf` (que topa el tamaño y la cantidad) y arma la
+ * vista previa marcando por `UID` lo que ya está.
  */
-async function elegirArchivo() {
+async function leerRuta(ruta: string) {
 	readError.value = '';
-	const elegido = await pickImportFile(t, 'vCard', 'vcf');
-	if (elegido.kind === 'cancelled') {
-		return;
-	}
-	if (elegido.kind === 'error') {
-		readError.value = elegido.message;
-		return;
-	}
 	reading.value = true;
 	try {
-		const leidas = await invoke<Contact[]>('import_vcf', { ruta: elegido.ruta });
+		const leidas = await invoke<Contact[]>('import_vcf', { ruta });
 		entries.value = markExisting(leidas, props.existing);
 		// Las nuevas entran por defecto; las que ya están, no: importar no es
 		// duplicar sin querer. La persona puede cambiarlo tarjeta por tarjeta.
@@ -109,6 +102,23 @@ async function elegirArchivo() {
 	} finally {
 		reading.value = false;
 	}
+}
+
+/**
+ * Abre el diálogo del sistema para elegir un `.vcf` y lo lee con `leerRuta`.
+ * Si la persona cancela el diálogo, no pasa nada.
+ */
+async function elegirArchivo() {
+	readError.value = '';
+	const elegido = await pickImportFile(t, 'vCard', 'vcf');
+	if (elegido.kind === 'cancelled') {
+		return;
+	}
+	if (elegido.kind === 'error') {
+		readError.value = elegido.message;
+		return;
+	}
+	await leerRuta(elegido.ruta);
 }
 
 /** Elige o quita todas de una vez. */
@@ -134,17 +144,32 @@ function importar() {
 	});
 }
 
-// Cada apertura empieza de cero: una importación anterior no deja su vista previa.
+/** La última ruta entrante leída, para no releer la misma dos veces. */
+const lastReadPath = ref<string | null>(null);
+
+// Cada apertura empieza de cero: una importación anterior no deja su vista
+// previa. Si además llegó una ruta entrante, se lee enseguida y se salta el
+// paso de elegir archivo (el reinicio corre antes y `leerRuta` lo lleva a
+// `preview`).
 watch(
-	() => props.open,
-	(abierto) => {
-		if (abierto) {
+	() => [props.open, props.incomingPath] as const,
+	([abierto, ruta], [abiertoAntes]) => {
+		if (!abierto) {
+			lastReadPath.value = null;
+			return;
+		}
+		const newPath = ruta && ruta !== lastReadPath.value ? ruta : null;
+		if (!abiertoAntes || newPath) {
 			step.value = 'pick';
 			entries.value = [];
 			picked.value = [];
 			targetKey.value = '';
 			readError.value = '';
 			reading.value = false;
+		}
+		if (newPath) {
+			lastReadPath.value = newPath;
+			void leerRuta(newPath);
 		}
 	}
 );

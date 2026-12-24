@@ -64,6 +64,9 @@ export async function invoke(comando: string, args?: Record<string, unknown>) {
 	if (comando === 'plugin:i18n|get_locale') return 'es';
 	invokedCommands.push({ command: comando, args });
 	const answer = commandAnswers.get(comando);
+	// El backend de verdad siempre contesta una lista —vacía si no se abrió nada
+	// por argumento—; sin esto la ventana recibe `undefined` al montarse.
+	if (!answer && comando === 'rutas_de_apertura') return [];
 	return answer ? answer(args) : undefined;
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import {
@@ -10,7 +11,7 @@ import {
 	RevealTransition,
 	ThemeIcon,
 } from '@vasakgroup/vue-libvasak';
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import AccountsPanel from '@/components/contacts/AccountsPanel.vue';
 import ConflictDialog from '@/components/contacts/ConflictDialog.vue';
 import ContactDetail from '@/components/contacts/ContactDetail.vue';
@@ -383,6 +384,25 @@ const importOpen = ref(false);
 /** Mientras se escriben las tarjetas importadas: desactiva el botón del diálogo. */
 const importando = ref(false);
 
+/** El `.vcf` que llegó por argumento o «abrir con»; `null` en una apertura normal. */
+const incomingPath = ref<string | null>(null);
+let unlistenOpenVcf: UnlistenFn | null = null;
+
+/** Abre la vista previa de importación para una ruta entrante. Sin libretas no hay dónde importar. */
+function abrirDesdeRuta(ruta: string | undefined) {
+	if (ruta && addressBooks.value.length > 0) {
+		incomingPath.value = ruta;
+		importOpen.value = true;
+	}
+}
+
+// Al cerrar el diálogo se olvida la ruta: abrirlo por el botón no la relee.
+watch(importOpen, (abierto) => {
+	if (!abierto) {
+		incomingPath.value = null;
+	}
+});
+
 /** Abre el diálogo de importar. Sólo si hay una libreta donde poner lo leído. */
 function openImport() {
 	importOpen.value = true;
@@ -556,6 +576,21 @@ onMounted(async () => {
 	// Purga sola lo que pasó el plazo de la papelera y limpia los huérfanos, una
 	// vez que ya se sabe qué contactos siguen en el almacén.
 	await purgeExpired();
+	// El `?? []` no es de más: el `.catch` cubre un `invoke` que rechaza —el
+	// comando sin registrar—, pero no uno que resuelva sin un arreglo. El backend
+	// siempre devuelve una lista, así que esto es el cinturón por si eso cambia:
+	// sin él, `rutas.length` sobre un `undefined` tira y el montaje se corta.
+	const rutas = (await invoke<string[]>('rutas_de_apertura').catch(() => [] as string[])) ?? [];
+	if (rutas.length) {
+		abrirDesdeRuta(rutas[0]);
+	}
+	unlistenOpenVcf = await listen<string[]>('abrir-vcf', (event) => {
+		abrirDesdeRuta(event.payload?.[0]);
+	});
+});
+
+onUnmounted(() => {
+	unlistenOpenVcf?.();
 });
 </script>
 
@@ -846,6 +881,7 @@ onMounted(async () => {
       :address-books="addressBooks"
       :existing="contactos"
       :importing="importando"
+      :incoming-path="incomingPath"
       @submit="submitImport" />
 
     <!-- Importar un CSV: elegir archivo, mapear las columnas a los campos y
